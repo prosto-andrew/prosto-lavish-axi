@@ -56,6 +56,7 @@ import { injectLavishSdk } from "./html-transform.js";
 import {
   bindHost,
   extraAllowedHosts,
+  framingAllowedHosts,
   hostForUrl,
   IPV6_LOOPBACK_HOST,
   isWildcardHost,
@@ -793,6 +794,7 @@ export async function serve({
     allowedHosts: extraHosts,
   });
   const allowAnyHostname = allowsAllHosts(extraHosts);
+  const framingHostnames = new Set(framingAllowedHosts(env));
 
   function workingUrlFor(req, { includeSessionPath = true } = {}) {
     const origin = `http://${hostForUrl(resolvedLinkHost)}:${publicPort}`;
@@ -1331,7 +1333,6 @@ export async function serve({
         res.status(403).json({ error: "cross-origin prompt submission rejected" });
         return;
       }
-      const shouldEndSession = Boolean(req.body?.endSession || req.body?.end_session);
       const hasLayoutWarningPrompt = Array.isArray(req.body?.prompts)
         ? req.body.prompts.some((prompt) => prompt?.tag === "layout-warnings")
         : false;
@@ -1363,25 +1364,28 @@ export async function serve({
         });
         return;
       }
-      const session = result;
-      if (session.conflict) {
+      if (result.conflict) {
         res.status(409).json({
           status: "conflict",
           error: "a layout warning changed before it was sent; review the warning again",
-          warning_ids: session.warning_ids,
-          warnings: session.warnings,
+          warning_ids: result.warning_ids,
+          rejected_prompt_ids: result.rejected_prompt_ids,
+          warnings: result.warnings,
+          ...serializeChatSync(result.session),
         });
         return;
       }
+      const session = result;
       const freshFeedback = session.fresh_feedback === true;
-      if (shouldEndSession) clearFeedbackDelivery(req.params.key, activePolls, deliveredFeedback, events);
+      const sessionEnded = session.status === "ended";
+      if (sessionEnded) clearFeedbackDelivery(req.params.key, activePolls, deliveredFeedback, events);
       let publishedSession = session;
       if (hasLayoutWarningPrompt) {
         await syncOutstandingRepairs(req.params.key);
         publishedSession = (await store.findByKey(req.params.key)) || session;
         events.emit("layout-warnings", req.params.key, serializeLayoutWarnings(publishedSession.layout_warnings));
       }
-      if (shouldEndSession) events.emit("ended", req.params.key, publishedSession.ended_by);
+      if (sessionEnded) events.emit("ended", req.params.key, publishedSession.ended_by);
       else if (freshFeedback) events.emit("feedback", req.params.key, publishedSession.ended_by);
       // The accepted batch is part of the conversation now: answer with the transcript so the
       // sending chrome can settle its queued bubbles in place, and sync every other tab of this
@@ -1390,9 +1394,16 @@ export async function serve({
       res.json({
         status: "queued",
         pending_prompts: publishedSession.pending_prompts,
+        ...(session.rejected_warning_ids
+          ? {
+              rejected_warning_ids: session.rejected_warning_ids,
+              rejected_prompt_ids: session.rejected_prompt_ids,
+              warnings: serializeLayoutWarnings(publishedSession.layout_warnings),
+            }
+          : {}),
         ...serializeChatSync(publishedSession),
       });
-      if (shouldEndSession) await shutdownIfNoLiveSessions();
+      if (sessionEnded) await shutdownIfNoLiveSessions();
     } catch (error) {
       next(error);
     }
@@ -2788,6 +2799,21 @@ export function isAllowedRequestHost({ host, forwardedHost }, allowedHostnames) 
   const forwarded = forwardedHost === undefined || forwardedHost === null ? "" : String(forwardedHost).trim();
   if (forwarded === "") return true;
   return isAllowedHostHeader(forwarded.split(",").pop(), allowedHostnames);
+}
+
+// Whether a chrome response may omit its framing refusal. The effective public
+// host is the outermost X-Forwarded-Host when one is present (the same value the
+// Host allowlist validates), else Host. Only a hostname the operator listed in
+// LAVISH_AXI_ALLOW_FRAMING qualifies, so a request straight to a listener keeps
+// DENY unless that listener's own name was listed.
+function framingAllowedForRequest(req, framingHostnames) {
+  if (!framingHostnames.size) return false;
+  const forwarded = String(req.headers["x-forwarded-host"] || "")
+    .split(",")
+    .pop()
+    .trim();
+  const authority = parseHostAuthority(forwarded || req.headers.host || "");
+  return authority !== null && framingHostnames.has(authority.hostname);
 }
 
 function hasPresentOriginOrReferer(req) {
