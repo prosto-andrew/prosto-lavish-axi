@@ -31,6 +31,9 @@ const MAX_HISTORY_ENTRIES = 20;
 const MAX_SERIALIZED_HISTORY_ENTRIES = 10;
 const MAX_STORED_WARNINGS = 200;
 const MAX_QUEUED_WARNINGS_PER_PROMPT = 50;
+// LAVISH-FORK: 300 upstream. Reveal and the agent use the stored text as a selector, and #493's unique
+// selectors pass 300 characters under deep identical branches.
+const MAX_WARNING_SELECTOR = 2000;
 
 export function viewportClassFor(viewportWidth) {
   const width = finiteNumber(viewportWidth);
@@ -361,7 +364,7 @@ export function normalizeLayoutWarningsTarget(target) {
     warnings: warnings.slice(0, MAX_QUEUED_WARNINGS_PER_PROMPT).map((warning) => ({
       id: normalizeText(warning?.id).slice(0, 64),
       rule: normalizeText(warning?.rule).slice(0, 64),
-      selector: normalizeText(warning?.selector).slice(0, 300),
+      selector: normalizeText(warning?.selector).slice(0, MAX_WARNING_SELECTOR),
       component: normalizeText(warning?.component).slice(0, 120),
       axis: warning?.axis === "vertical" ? "vertical" : "horizontal",
       overflow_px: finiteNumber(warning?.overflow_px),
@@ -530,7 +533,7 @@ function normalizeFindings(findings, viewportWidth) {
     .slice(0, MAX_STORED_WARNINGS)
     .map((finding) => ({
       rule: normalizeText(finding.kind || finding.rule || "layout-failure").slice(0, 64),
-      selector: normalizeText(finding.selector).slice(0, 300),
+      selector: normalizeText(finding.selector).slice(0, MAX_WARNING_SELECTOR),
       axis: finding.axis === "vertical" ? "vertical" : "horizontal",
       overflowPx: Math.round(finiteNumber(finding.overflowPx ?? finding.overflow_px)),
       viewportWidth: Math.round(finiteNumber(finding.viewportWidth ?? finding.viewport_width) || viewportWidth),

@@ -1012,7 +1012,6 @@ async function probeHealth(baseUrl, { reconcileNetwork, timeoutMs }) {
 // `reloadKey` names the session this invocation is about to open. A version-driven replacement
 // reloads that chrome only; every other open review page is told it is outdated and left alone.
 async function ensureServer({ forceRestart = false, reloadKey = "" } = {}) {
-  publicOrigin(process.env);
   const port = defaultPort();
   const { baseUrl, health: existing, duplicates, foreign } = await findRunningServer(port, { reconcileNetwork: true });
   if (foreign) throw otherInstallationError(port, foreign);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -116,4 +116,15 @@ test("ensureStateDir leaves the mode of an existing state dir alone", posixOnly,
 
     assert.equal((await stat(stateDir)).mode & 0o777, 0o755);
   });
+});
+
+// LAVISH-HARDENED: most of #514 merges without a conflict, the allowlist entry included, so a later
+// merge could bring it back unnoticed (see "LAVISH_AXI_PUBLIC_URL neither changes…" in server.test.js).
+test("upstream's public session origin (#514) is not in this build", async () => {
+  for (const file of ["cli.js", "paths.js", "server.js"]) {
+    const source = await readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
+    for (const name of ["publicOrigin", "linkOrigin", "LAVISH_AXI_PUBLIC_URL"]) {
+      assert.ok(!source.includes(name), `src/${file} carries #514's ${name}`);
+    }
+  }
 });

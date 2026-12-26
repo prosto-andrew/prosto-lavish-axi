@@ -2751,7 +2751,7 @@ test("opening an artifact replaces a running server that is newer than the CLI",
     await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
     await waitForPortFree(base, 3000);
     recorder.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 
@@ -2811,7 +2811,7 @@ test("opening an artifact replaces a stock server of this version as an upgrade"
   } finally {
     await stopReplacement(`http://127.0.0.1:${recorder.port}`);
     recorder.close();
-    await rm(fixture.dir, { recursive: true, force: true });
+    await rm(fixture.dir, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 
@@ -2832,7 +2832,7 @@ test("opening an artifact replaces an older build of this version as a local bui
   } finally {
     await stopReplacement(`http://127.0.0.1:${recorder.port}`);
     recorder.close();
-    await rm(fixture.dir, { recursive: true, force: true });
+    await rm(fixture.dir, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 

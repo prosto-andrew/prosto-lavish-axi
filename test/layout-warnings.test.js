@@ -310,6 +310,25 @@ test("queueing more than one prompt batch leaves overflow selections selectable"
   assert.equal(layoutWarningPromptPayload(queued.queued).target.warnings.length, 50);
 });
 
+// LAVISH-FORK: since #493 a selector climbs until it names one element, so under deep identical branches
+// it passes the 300 characters upstream keeps here. Cut there it named nothing: Reveal showed nothing
+// and the agent got half a selector (specs/2026-10-13-upstream-sync-0.1.87-design.md 16.7).
+test("a warning keeps the whole selector of a deeply nested element", () => {
+  const deep = (index) => `section > ${"div:nth-of-type(2) > ".repeat(20)}p:nth-of-type(${index})`;
+  const selectors = [deep(1), deep(2)];
+  assert.ok(selectors[0].length > 400);
+  const warnings = detect(selectors.map((selector) => ({ ...CLIPPED, selector })));
+  assert.deepEqual(
+    warnings.map((warning) => warning.selector),
+    selectors,
+  );
+  const target = normalizeLayoutWarningsTarget({ type: "layout-warnings", warnings });
+  assert.deepEqual(
+    target.warnings.map((warning) => warning.selector),
+    selectors,
+  );
+});
+
 test("a queued prompt target is normalized and bounded", () => {
   const normalized = normalizeLayoutWarningsTarget({
     type: "layout-warnings",
@@ -317,14 +336,15 @@ test("a queued prompt target is normalized and bounded", () => {
     warnings: Array.from({ length: 80 }, (_, index) => ({
       id: `id-${index}`,
       rule: "clipped-text",
-      selector: "x".repeat(600),
+      selector: "x".repeat(2600),
       axis: "sideways",
       overflow_px: "nope",
     })),
   });
 
   assert.equal(normalized.warnings.length, 50);
-  assert.equal(normalized.warnings[0].selector.length, 300);
+  // LAVISH-FORK: 300 upstream (see the test above).
+  assert.equal(normalized.warnings[0].selector.length, 2000);
   assert.equal(normalized.warnings[0].axis, "horizontal");
   assert.equal(normalized.warnings[0].overflow_px, 0);
   assert.equal(normalized.artifact_revision, 7);
