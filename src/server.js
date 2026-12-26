@@ -60,6 +60,7 @@ import {
   IPV6_LOOPBACK_HOST,
   isWildcardHost,
   LOOPBACK_HOST,
+  publicOrigin,
   resolveConcreteListenHosts,
   resolveLinkHost,
   resolveListenHosts,
@@ -441,9 +442,11 @@ export async function serve({
   whiteboardAssetsDir = defaultWhiteboardAssetsDir(),
   mermaidAssetsDir = defaultMermaidAssetsDir(),
 } = {}) {
+  const publicUrl = publicOrigin(env);
+  const publicHostname = publicUrl ? hostnameFromHostHeader(new URL(publicUrl).host) : null;
   // Keep the transport dependency off fast metadata paths such as `--version`.
   const { WebSocket, WebSocketServer } = await import("ws");
-  const extraHosts = allowedHosts ?? extraAllowedHosts(env);
+  const extraHosts = [...(allowedHosts ?? extraAllowedHosts(env)), ...(publicHostname ? [publicHostname] : [])];
   const envHost = env.LAVISH_AXI_HOST?.trim();
   const autoTailscale = !envHost;
   const detect = detectTailscaleFn === undefined ? detectTailscale : detectTailscaleFn;
@@ -460,6 +463,7 @@ export async function serve({
   });
   const activeTailscaleNetwork = tailscaleNetworkKey(tailscale);
   const serverStateId = stateId(stateFile);
+  const serverProcessId = crypto.randomUUID();
   let tailscalePhoneReady = false;
   let tailscaleDetectionWarning = typeof tailscale?.warning === "string" ? tailscale.warning : "";
   // Requested addresses that have not bound yet, with the last error for each. Background recovery
@@ -793,8 +797,12 @@ export async function serve({
   });
   const allowAnyHostname = allowsAllHosts(extraHosts);
 
+  function linkOrigin() {
+    return publicUrl ?? `http://${hostForUrl(resolvedLinkHost)}:${publicPort}`;
+  }
+
   function workingUrlFor(req, { includeSessionPath = true } = {}) {
-    const origin = `http://${hostForUrl(resolvedLinkHost)}:${publicPort}`;
+    const origin = linkOrigin();
     if (includeSessionPath && typeof req.path === "string" && req.path.startsWith("/session/")) {
       return `${origin}${req.path}`;
     }
@@ -951,6 +959,7 @@ export async function serve({
       // LAVISH-HARDENED: which build this is (src/build-id.js); the CLI keeps only its own.
       hardened_build: BUILD_ID,
       state_id: serverStateId,
+      process_id: serverProcessId,
       state_dir: path.dirname(stateFile),
       // Where this process is listening and every address it was asked to serve (bound or still
       // retrying). The CLI uses both to find one daemon per port whatever host it was configured
@@ -991,7 +1000,7 @@ export async function serve({
       const key = sessionKey(file);
       const reopen = Boolean(req.body.reopen);
       const existing = await store.findByKey(key);
-      const sessionUrl = `http://${hostForUrl(resolvedLinkHost)}:${publicPort}/session/${key}`;
+      const sessionUrl = `${linkOrigin()}/session/${key}`;
       // A user-initiated end (ending or send-and-ending from the browser) means the human
       // deliberately closed the review surface. Silently reopening it on the next
       // `lavish-safe <file>` is the exact behavior this route exists to prevent - require an
@@ -3190,8 +3199,11 @@ export function extractArtifactHead(html) {
     faviconTag = `<link rel="icon" href="${safeHref}">`;
   }
   let title = "";
-  const titleMatch = head.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (titleMatch) title = titleMatch[1].replace(/\s+/g, " ").trim();
+  // A comment may mention <title> (templates do), and script/style text is raw, so a "<!--" there is
+  // no comment. Skip complete comments and whole script/style elements; the first <title> left wins.
+  const titleScan = /<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>|<title[^>]*>([\s\S]*?)<\/title>/gi;
+  const titleMatch = [...head.matchAll(titleScan)].find((match) => match[2] !== undefined);
+  if (titleMatch) title = titleMatch[2].replace(/\s+/g, " ").trim();
   return { faviconTag, title };
 }
 
