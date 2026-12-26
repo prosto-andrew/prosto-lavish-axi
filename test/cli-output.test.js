@@ -2048,6 +2048,25 @@ test("a bundled CLI spawns the bundled server beside it and a source CLI the sou
   }
 });
 
+test("server spawn options run the shared server from the state dir, not the caller's folder", () => {
+  const previousStateDir = process.env.LAVISH_AXI_STATE_DIR;
+  try {
+    const absolute = path.join(os.tmpdir(), "lavish-axi-cwd-test-state");
+    process.env.LAVISH_AXI_STATE_DIR = absolute;
+    const options = createServerSpawnOptions();
+    assert.equal(options.cwd, absolute);
+    assert.equal(options.env?.LAVISH_AXI_STATE_DIR, absolute);
+
+    process.env.LAVISH_AXI_STATE_DIR = "relative-state";
+    const relative = createServerSpawnOptions();
+    assert.equal(relative.cwd, path.resolve("relative-state"));
+    assert.equal(relative.env?.LAVISH_AXI_STATE_DIR, path.resolve("relative-state"));
+  } finally {
+    if (previousStateDir === undefined) delete process.env.LAVISH_AXI_STATE_DIR;
+    else process.env.LAVISH_AXI_STATE_DIR = previousStateDir;
+  }
+});
+
 test("detached server entry dispatches the CLI", () => {
   const entry = fileURLToPath(new URL("../bin/lavish-axi-server.js", import.meta.url));
   const result = spawnSync(process.execPath, [entry, "--version"], { encoding: "utf8" });
@@ -2685,7 +2704,9 @@ test("opening an artifact names that session as the one to reload across a versi
     // with an uncaught setTypeOfService EINVAL (src/socket-tos-guard.js) this test cannot catch.
     await waitForPortFree(base, 3000);
     recorder.close();
-    await rm(dir, { recursive: true, force: true });
+    // The spawned server runs with the state dir as its cwd, and Windows refuses to remove a
+    // directory that a still-exiting process is in.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 
@@ -2730,7 +2751,7 @@ test("opening an artifact replaces a running server that is newer than the CLI",
     await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
     await waitForPortFree(base, 3000);
     recorder.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 
@@ -2790,7 +2811,7 @@ test("opening an artifact replaces a stock server of this version as an upgrade"
   } finally {
     await stopReplacement(`http://127.0.0.1:${recorder.port}`);
     recorder.close();
-    await rm(fixture.dir, { recursive: true, force: true });
+    await rm(fixture.dir, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 
@@ -2811,7 +2832,7 @@ test("opening an artifact replaces an older build of this version as a local bui
   } finally {
     await stopReplacement(`http://127.0.0.1:${recorder.port}`);
     recorder.close();
-    await rm(fixture.dir, { recursive: true, force: true });
+    await rm(fixture.dir, { recursive: true, force: true, maxRetries: 10 });
   }
 });
 

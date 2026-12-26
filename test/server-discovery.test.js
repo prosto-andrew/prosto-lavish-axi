@@ -34,7 +34,9 @@ async function withTempDir(fn) {
   try {
     return await fn(dir);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    // The spawned server runs with the state dir as its cwd, and Windows refuses to remove a
+    // directory that a still-exiting process is in.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   }
 }
 
@@ -502,6 +504,8 @@ os.networkInterfaces = () => ({ ...networkInterfaces(), blackhole: [{ address: "
             LAVISH_AXI_STATE_DIR: dir,
             LAVISH_AXI_TELEMETRY: "0",
             LAVISH_AXI_HOST: "127.0.0.1",
+            // Upstream's opt-in sweep (#515); read by nothing here.
+            LAVISH_AXI_DISCOVER_ALL_INTERFACES: "1",
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -589,5 +593,19 @@ test("starting the detached server moves an oversized server.log aside", { timeo
     await withEnv(cliEnv(dir, port, undefined), () => stopCommand([])).catch(() => {});
     // On Windows the stopped server can hold server.log for a moment after its port frees.
     await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
+
+// LAVISH-HARDENED: upstream 0.1.99 made its discovery loopback-only too, but kept the sweep over every
+// local interface behind LAVISH_AXI_DISCOVER_ALL_INTERFACES (#515). This build has no such switch.
+test("upstream's interface sweep (#515) is not in this build", async () => {
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+  const files = await readdir(src);
+  assert.ok(!files.includes("local-address.js"), "src/local-address.js is back");
+  for (const file of files.filter((name) => name.endsWith(".js"))) {
+    const source = await readFile(path.join(src, file), "utf8");
+    for (const name of ["discoveryHosts", "localInterfaceAddresses", "LAVISH_AXI_DISCOVER_ALL_INTERFACES"]) {
+      assert.ok(!source.includes(name), `src/${file} carries #515's ${name}`);
+    }
   }
 });

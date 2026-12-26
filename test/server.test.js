@@ -1297,6 +1297,26 @@ test("/health names the build the server runs", async () => {
   }
 });
 
+// LAVISH-FORK: upstream tests process_id (#503) through a proxy on another local address, which this
+// build's CLI never dials, so the field itself is pinned instead: one id for the life of a server.
+test("/health carries one process_id for the life of a server", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lavish-serve-"));
+  const processId = async (server) => (await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()).process_id;
+  const first = await serve({ port: 0, stateFile: path.join(dir, "state.json"), version: "9.9.9-test" });
+  const second = await serve({ port: 0, stateFile: path.join(dir, "state.json"), version: "9.9.9-test" });
+  try {
+    const id = await processId(first);
+    assert.equal(typeof id, "string");
+    assert.ok(id.length > 0);
+    assert.equal(await processId(first), id);
+    assert.notEqual(await processId(second), id);
+  } finally {
+    await first.close();
+    await second.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("session URLs use the same IPv4 loopback host the server binds", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "lavish-serve-"));
   const artifact = path.join(dir, "artifact.html");
@@ -1579,6 +1599,48 @@ test("session URLs can disable the layout gate for one open", async () => {
     assert.match(chrome, /"layoutGateEnabled":false/);
   } finally {
     await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// LAVISH-HARDENED: upstream 0.1.100 reads a public origin from LAVISH_AXI_PUBLIC_URL (#514): session
+// links name it and its host joins the Host allowlist. This build does not read the variable
+// (specs/2026-10-13-upstream-sync-0.1.87-design.md 16.5), so a name in front of the server is
+// allowed only through LAVISH_AXI_ALLOWED_HOSTS.
+test("LAVISH_AXI_PUBLIC_URL neither changes session links nor allows its host", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lavish-public-url-"));
+  const artifact = path.join(dir, "artifact.html");
+  await writeFile(artifact, "<!doctype html><html><body>review</body></html>");
+  const serveWith = (publicUrl) =>
+    serve({
+      port: 0,
+      stateFile: path.join(dir, "state.json"),
+      env: { LAVISH_AXI_PUBLIC_URL: publicUrl },
+      idleTimeoutMs: null,
+    });
+  try {
+    const server = await serveWith("https://lavish.example.test:8443");
+    try {
+      const opened = await rawRequest(server.port, "/api/sessions", {
+        method: "POST",
+        body: JSON.stringify({ file: artifact }),
+      });
+      assert.equal(opened.status, 200);
+      const { key, url } = JSON.parse(opened.body);
+      assert.equal(url, `http://127.0.0.1:${server.port}/session/${key}`);
+      for (const request of [
+        { host: "lavish.example.test:8443" },
+        { headers: { "x-forwarded-host": "lavish.example.test:8443", "x-forwarded-proto": "https" } },
+      ]) {
+        assert.equal((await rawRequest(server.port, `/session/${key}`, request)).status, 403);
+      }
+    } finally {
+      await server.close();
+    }
+    // Upstream refuses to start on a value that is not a bare origin.
+    const ignoring = await serveWith("https://lavish.example.test/sub");
+    await ignoring.close();
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -7032,6 +7094,31 @@ test("extractArtifactHead pulls a data-URI favicon and title from the artifact h
   assert.match(faviconTag, /viewBox='0 0 100 100'/, "data-URI '>' chars must not truncate the tag");
   assert.match(faviconTag, /<\/svg>">$/, "the full link tag is captured");
   assert.equal(title, "Weekly Board");
+});
+
+test("extractArtifactHead ignores a <title> mentioned inside an HTML comment", () => {
+  const artifact = `<!doctype html><html><head>
+    <!-- Run title (appears in <title> and the header meta) -->
+    <title>Real Board</title>
+    </head><body></body></html>`;
+  assert.equal(extractArtifactHead(artifact).title, "Real Board");
+
+  const multiline = `<head><!--
+    <title>Draft</title>
+    -->
+    <title>Final</title></head>`;
+  assert.equal(extractArtifactHead(multiline).title, "Final");
+
+  assert.equal(extractArtifactHead("<head><!-- <title>Only in a comment</title> --></head>").title, "");
+});
+
+test("extractArtifactHead keeps the title when a '<!--' is not a comment", () => {
+  // Browsers read script and style contents as raw text, so a "<!--" there opens no comment.
+  assert.equal(
+    extractArtifactHead('<head><script>const marker = "<!--";</script><title>Board</title></head>').title,
+    "Board",
+  );
+  assert.equal(extractArtifactHead("<head><style>/* <!-- */</style><title>Board</title></head>").title, "Board");
 });
 
 // LAVISH-HARDENED: the chrome page loads the adopted icon itself, so an http(s) or
