@@ -3110,6 +3110,8 @@ function createWarningRow(warning) {
   const target = document.createElement("code");
   target.className = "warning-target";
   target.textContent = warning.selector || "(whole page)";
+  // LAVISH-FORK: the stylesheet cuts the text to four lines.
+  target.title = target.textContent;
   body.appendChild(target);
 
   const actions = document.createElement("div");
@@ -3539,10 +3541,11 @@ async function queueSelectedWarningFixes() {
       )
         throw new Error("failed to retain layout warning fixes");
     }
-    selectedWarningIds.clear();
-    persistWarningSelection();
+    // LAVISH-FORK: one prompt takes at most 50 issues. Those are pending now, so the redraw drops them
+    // from the selection; the rest stay selected in the open drawer for the next press.
     if (Array.isArray(data.warnings)) setLayoutWarnings(data.warnings);
-    closeWarningsDrawer({ restoreFocus: true });
+    if (selectedWarningIds.size === 0) closeWarningsDrawer({ restoreFocus: true });
+    else if (warningsDrawerOpen) warningsQueueButton.focus();
     clearPreparationFailure("layout-warnings");
     succeeded = true;
   } catch {

@@ -160,7 +160,9 @@ export function tableCellTarget(element, selectorFor = (_element) => "") {
 
   return {
     type: "table-cell",
-    selector: String(selectorFor(cell) || "").slice(0, 240),
+    // LAVISH-FORK: 240 upstream, which cuts the unique selectors of deep identical tables into ones
+    // that name another element or none. Written out, because a constant is not serialized into the SDK bundle.
+    selector: String(selectorFor(cell) || "").slice(0, 2000),
     rowLabel: tableText(rowHeading),
     columnLabel: gridShifted ? "" : tableColumnLabel(headerRow, cells, index),
     text: tableText(cell),
