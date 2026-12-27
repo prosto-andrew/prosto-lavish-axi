@@ -840,6 +840,16 @@ test("annotate switch shows a brass track and ink knob when enabled", async () =
   assert.match(js, /annotationSwitch\.setAttribute\("aria-pressed", String\(annotation\)\)/);
 });
 
+// LAVISH-FORK: a stored target selector runs to 2000 characters, some 36 lines of the drawer.
+test("a layout issue's target selector is held to four lines", async () => {
+  const rule = (await chromeCssSource()).match(/\.warning-target\{([^}]*)\}/)?.[1] || "";
+
+  for (const declaration of ["display:-webkit-box", "-webkit-box-orient:vertical", "-webkit-line-clamp:4"]) {
+    assert.ok(rule.split(";").includes(declaration), `${declaration} in ${rule}`);
+  }
+  assert.ok(rule.split(";").includes("overflow:hidden"), rule);
+});
+
 test("chrome declares the Lavish design-system tokens", async () => {
   const css = await chromeCssSource();
 

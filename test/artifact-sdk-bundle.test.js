@@ -1484,6 +1484,33 @@ test("a selector longer than 300 chars is queued whole and still reopens its not
   assert.equal(sdk.posted.at(-1).selector, queued.prompt.selector);
 });
 
+// LAVISH-FORK: a table cell's target carries the cell's own selector, which the agent runs like the
+// prompt's. Two identical tables a few levels down already pass 240 chars, and a cut selector names
+// no element.
+test("a deep table cell's target selector still names that cell", () => {
+  const sdk = bootSdk({ structuralQueries: true });
+  const cells = [];
+  for (let copy = 0; copy < 2; copy += 1) {
+    let node = appendTo(sdk.body, createElement("section"));
+    for (let depth = 0; depth < 8; depth += 1) {
+      appendTo(node, createElement("div"));
+      node = appendTo(node, createElement("div"));
+    }
+    const body = appendTo(appendTo(node, createElement("table")), createElement("tbody"));
+    for (let index = 0; index < 2; index += 1) {
+      const row = appendTo(body, createElement("tr"));
+      appendTo(row, cell("td", "Seats"));
+      cells.push(appendTo(row, cell("td", "Three")));
+    }
+  }
+  sdk.click(cells[3]);
+  const { target } = sdk.queue("Say how many").prompt;
+
+  assert.equal(target.type, "table-cell");
+  assert.ok(target.selector.length > 240, `selector is ${target.selector.length} chars`);
+  assert.deepEqual(queryChildChain(sdk.body.parentElement, target.selector), [cells[3]]);
+});
+
 // A Mermaid node's target carries its own selector, so snapshot() must not build
 // that one either; tag and text still come from the node.
 test("snapshot does not query the document for a diagram node's selector", () => {

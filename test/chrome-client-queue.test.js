@@ -4,6 +4,12 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { chatEntryForPrompt } from "../src/chat-messages.js";
+import {
+  applyDiagnosticPass,
+  layoutWarningPromptPayload,
+  queueLayoutWarnings,
+  serializeLayoutWarnings,
+} from "../src/layout-warnings.js";
 import { CHROME_THEME_BOOT_JS, createChromeHtml } from "../src/server.js";
 
 const sourceUrl = new URL("../src/chrome-client.js", import.meta.url);
@@ -3231,6 +3237,70 @@ test("queueing a selected subset produces exactly one ordinary prompt with only 
   assert.equal(chrome.warningRows()[0].children[1].children.at(-1).children.at(-1).disabled, true);
   assert.equal(chrome.warningRows()[0].children[1].children[2].children[1].textContent, "Queued for send");
   assert.equal(chrome.element("warningsSelected").textContent, "None selected");
+});
+
+// LAVISH-FORK: one prompt takes at most 50 issues, and the server says which. The rest used to lose
+// their selection without a word while the drawer closed over them.
+test("issues past the limit of one prompt stay selected in the open drawer", async () => {
+  const findings = Array.from({ length: 60 }, (_, index) => ({
+    kind: "clipped-text",
+    severity: "error",
+    selector: `main > section:nth-of-type(${index + 1}) > p`,
+    axis: "vertical",
+    overflowPx: 20,
+  }));
+  const pass = { viewportWidth: 1440, revision: 1, targetPresenceComplete: true, findings };
+  const stored = applyDiagnosticPass([], pass).warnings;
+  const warnings = serializeLayoutWarnings(stored);
+  const asked = [];
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      if (!String(url).endsWith("/layout-warnings/queue")) return { ok: true, json: async () => ({}) };
+      const { ids } = JSON.parse(init.body);
+      asked.push(ids);
+      const { queued } = queueLayoutWarnings(stored, ids, { revision: 1 });
+      return { ok: true, json: async () => ({ warnings, prompt: layoutWarningPromptPayload(queued) }) };
+    },
+  });
+  chrome.eventSource().listeners.get("layout-warnings")({ data: JSON.stringify({ warnings }) });
+  chrome.element("warningsButton").click();
+  chrome.element("warningsSelectAll").checked = true;
+  chrome.element("warningsSelectAll").onchange();
+  assert.equal(chrome.element("warningsSelected").textContent, "60 selected");
+
+  await chrome.element("warningsQueueButton").onclick();
+  await flushPromises();
+
+  assert.equal(chrome.queued()[0].target.warnings.length, 50);
+  assert.equal(chrome.element("warningsSelected").textContent, "10 selected");
+  assert.equal(chrome.element("warningsDrawer").hidden, false, "the drawer stays open over the rest");
+  assert.equal(chrome.element("warningsQueueButton").disabled, false);
+  assert.equal(chrome.focusLog.at(-1), "warningsQueueButton", "the button disabled for the request has focus again");
+
+  await chrome.element("warningsQueueButton").onclick();
+  await flushPromises();
+
+  assert.deepEqual(
+    asked[1],
+    warnings.slice(50).map((warning) => warning.id),
+  );
+  assert.equal(chrome.queued()[1].target.warnings.length, 10);
+  assert.equal(chrome.element("warningsSelected").textContent, "None selected");
+  assert.equal(chrome.element("warningsDrawer").hidden, true, "nothing is left to queue");
+  assert.equal(chrome.focusLog.at(-1), "warningsButton");
+});
+
+// LAVISH-FORK: the stylesheet shows four lines of a target, so the whole selector is on hover.
+test("a layout issue's target carries its whole selector on hover", async () => {
+  const selector = Array.from({ length: 40 }, () => "div:nth-of-type(2)").join(" > ");
+  const chrome = await createChromeHarness();
+  chrome.eventSource().listeners.get("layout-warnings")({
+    data: JSON.stringify({ warnings: [warningPayload({ selector })] }),
+  });
+
+  const target = chrome.warningRows()[0].children[1].children.find((child) => child.className === "warning-target");
+  assert.equal(target.textContent, selector);
+  assert.equal(target.title, selector);
 });
 
 test("Send & End waits for layout feedback preparation already in flight", async () => {
@@ -10929,9 +10999,8 @@ test("whiteboard init flags libraries that changed between the libraries and sou
   assert.equal(JSON.stringify(failed.libraries), "[]");
 });
 
-// A selector past the 240/300-char caps that table-cell.js and layout-warnings.js put on
-// their own target fields still anchors in full: the queued-anchor list and the reopen lookup
-// use `prompt.selector`, which the chrome never shortens.
+// A selector past the 512-char cap of the chrome's own anchor display still anchors in full: the
+// queued-anchor list and the reopen lookup use `prompt.selector`, which the chrome never shortens.
 test("a queued note with a very long selector is announced and reopened by its full selector", async () => {
   const chrome = await createChromeHarness();
   const selector = "html > body > " + Array.from({ length: 120 }, () => "div").join(" > ") + " > td";
@@ -10943,7 +11012,7 @@ test("a queued note with a very long selector is announced and reopened by its f
       selector,
       tag: "td",
       text: "42",
-      target: { type: "table-cell", selector: selector.slice(0, 240), rowLabel: "", columnLabel: "", text: "42" },
+      target: { type: "table-cell", selector, rowLabel: "", columnLabel: "", text: "42" },
     },
   });
 

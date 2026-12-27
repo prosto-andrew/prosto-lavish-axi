@@ -295,7 +295,7 @@ test("tableCellTarget reads an empty rowspan attribute the way a browser does, a
 });
 
 test("tableCellTarget bounds every derived string it puts on the wire", () => {
-  const long = "x".repeat(1000);
+  const long = "x".repeat(3000);
   const target = node("td", { textContent: long });
   node("table", {}, [node("thead", {}, [row(["Permission", long], "th")]), node("tbody", {}, [row([long, target])])]);
 
@@ -304,7 +304,8 @@ test("tableCellTarget bounds every derived string it puts on the wire", () => {
   assert.equal(result.rowLabel.length, 240);
   assert.equal(result.columnLabel.length, 240);
   assert.equal(result.text.length, 240);
-  assert.equal(result.selector.length, 240);
+  // LAVISH-FORK: 240 upstream. The selector is one the agent runs, so it is kept to 2000.
+  assert.equal(result.selector.length, 2000);
 });
 
 test("tableCellTarget reads only its own table when a cell holds a nested table", () => {

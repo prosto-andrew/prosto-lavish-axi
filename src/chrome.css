@@ -454,8 +454,12 @@ body.lavish {
   border-color: var(--danger-line);
   color: var(--danger);
 }
+/* LAVISH-FORK: a selector can run to 2000 characters; four lines show, the title has the rest. */
 .warning-target {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
   margin-top: 5px;
   font-family: var(--font-mono);
   font-size: 10px;
