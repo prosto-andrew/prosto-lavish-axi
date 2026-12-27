@@ -268,6 +268,9 @@ const deliveredPrompts = new WeakSet();
 const pendingAcknowledgements = new Set();
 /** @type {Set<FeedbackPreparation>} */
 const feedbackPreparations = new Set();
+// LAVISH-FORK: the last layout-fix request. It is still running while `feedbackPreparations` holds it.
+/** @type {FeedbackPreparation | null} */
+let layoutFixPreparation = null;
 /** @type {TerminalSubmission | null} */
 let terminalSubmission =
   loadJsonState(terminalStorageKey, false) === true
@@ -316,6 +319,9 @@ const HEALTH_PROBE_TIMEOUT_MS = 4000;
 // like a dead button while the user's queue remains safely stored in this tab.
 const SEND_ACKNOWLEDGEMENT_WARNING_MS = 10_000;
 const TERMINAL_PREPARATION_TIMEOUT_MS = 5000;
+// LAVISH-FORK: a layout-fix request holds its button, so one that gets no answer is given up. Send & End
+// waiting for the request has its own limit.
+const LAYOUT_FIX_REQUEST_TIMEOUT_MS = 5000;
 // A DOM snapshot adds useful context, but the reviewer's own words are the payload.
 // If the artifact frame navigated away from the injected SDK (or otherwise stopped
 // answering), deliver those words without a snapshot instead of waiting forever.
@@ -3200,7 +3206,9 @@ function updateWarningSelectionState() {
   warningsSelectAll.checked = selectable.length > 0 && selectedCount === selectable.length;
   warningsSelectAll.indeterminate = selectedCount > 0 && selectedCount < selectable.length;
   warningsSelected.textContent = selectedCount === 0 ? "None selected" : selectedCount + " selected";
-  warningsQueueButton.disabled = selectedCount === 0 || ended || terminalSubmission !== null;
+  // LAVISH-FORK: every checkbox and live update comes through here, so a running request counts too:
+  // a second press would queue the same issues again.
+  warningsQueueButton.disabled = selectedCount === 0 || ended || terminalSubmission !== null || isQueueingLayoutFixes();
 }
 
 function toggleSelectAllWarnings() {
@@ -3513,9 +3521,15 @@ async function dismissWarning(id) {
   }
 }
 
+// LAVISH-FORK: Send & End giving up finishes the preparation too, so an abandoned request no longer counts.
+function isQueueingLayoutFixes() {
+  return layoutFixPreparation !== null && feedbackPreparations.has(layoutFixPreparation);
+}
+
 // One queued batch = one ordinary queued prompt. The CLI cannot tell it apart from any other
 // feedback, which is exactly the point: no parallel agent protocol.
 async function queueSelectedWarningFixes() {
+  if (isQueueingLayoutFixes()) return;
   const preparation = beginFeedbackPreparation();
   if (!preparation) return;
   const ids = [...selectedWarningIds];
@@ -3523,13 +3537,18 @@ async function queueSelectedWarningFixes() {
     preparation.finish(true);
     return;
   }
-  warningsQueueButton.disabled = true;
-  let succeeded = false;
+  layoutFixPreparation = preparation;
+  updateWarningSelectionState();
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    if (!terminalSubmission) controller.abort();
+  }, LAYOUT_FIX_REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch("/api/" + key + "/layout-warnings/queue", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ids }),
+      signal: controller.signal,
     });
     if (!response.ok) throw new Error("failed to queue layout warning fixes");
     const data = await response.json();
@@ -3550,21 +3569,23 @@ async function queueSelectedWarningFixes() {
         throw new Error("failed to retain layout warning fixes");
     }
     // LAVISH-FORK: one prompt takes at most 50 issues. Those are pending now, so the redraw drops them
-    // from the selection; the rest stay selected in the open drawer for the next press.
+    // from the selection; the rest stay selected in the open drawer for the next press. The request is
+    // over before the redraw, so the button is on again and can take the focus.
+    preparation.finish(true);
     if (Array.isArray(data.warnings)) setLayoutWarnings(data.warnings);
     if (selectedWarningIds.size === 0) closeWarningsDrawer({ restoreFocus: true });
     else if (warningsDrawerOpen) warningsQueueButton.focus();
     clearPreparationFailure("layout-warnings");
-    succeeded = true;
   } catch {
+    preparation.finish(false);
     showPersistentSendFailure(
       "Could not prepare the selected layout fixes. Review the current issues and try again.",
       false,
       { kind: "preparation", operation: preparation, preparationType: "layout-warnings" },
     );
-    updateWarningSelectionState();
   } finally {
-    preparation.finish(succeeded);
+    clearTimeout(timer);
+    updateWarningSelectionState();
   }
 }
 
