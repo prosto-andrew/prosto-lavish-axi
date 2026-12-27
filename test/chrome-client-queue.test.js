@@ -10164,7 +10164,45 @@ test("the artifact learns which elements carry a queued note, never the note its
   });
 
   const anchors = chrome.postedToFrame.filter((message) => message.type === "lavish:queuedAnchors").at(-1);
-  assert.deepEqual(JSON.parse(JSON.stringify(anchors)), { type: "lavish:queuedAnchors", selectors: ["main > h2"] });
+  // LAVISH-FORK: with the tag and text the note's element had, and never the note's own words.
+  assert.deepEqual(JSON.parse(JSON.stringify(anchors)), {
+    type: "lavish:queuedAnchors",
+    selectors: ["main > h2"],
+    elements: [{ selector: "main > h2", tag: "h2", text: "Pricing" }],
+  });
+});
+
+// LAVISH-FORK: a click opens the newest note on a selector, so that note's element is the one named.
+test("the queued-anchor list names the element of each selector's newest note", async () => {
+  const chrome = await createChromeHarness();
+  const queueOn = (text) =>
+    chrome.sendFrameMessage({
+      type: "lavish:queuePrompt",
+      prompt: { prompt: "Reword", selector: "main > h2", tag: "h2", text },
+    });
+  const announced = () => {
+    const { elements = [] } = chrome.postedToFrame.filter((message) => message.type === "lavish:queuedAnchors").at(-1);
+    return Array.from(elements, (element) => element.text);
+  };
+  queueOn("Pricing");
+  assert.deepEqual(announced(), ["Pricing"]);
+
+  queueOn("Plans");
+
+  assert.deepEqual(announced(), ["Plans"]);
+
+  // A text note names the words selected inside the element, not the element.
+  chrome.sendFrameMessage({
+    type: "lavish:queuePrompt",
+    prompt: {
+      prompt: "Shorter",
+      selector: "main > h2",
+      tag: "text",
+      text: "Pl",
+      target: { type: "text-range", text: "Pl", selector: "main > h2" },
+    },
+  });
+  assert.deepEqual(announced(), ["Plans"]);
 });
 
 // The artifact walks the list newest first, so a selector a newer note carries again must sit at

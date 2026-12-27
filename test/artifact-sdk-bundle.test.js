@@ -229,6 +229,7 @@ function bootSdk({
         if (selector === ".mermaid") return mermaidContainers;
         return structuralQueries ? queryChildChain(documentElement, selector) : [];
       },
+      getElementsByTagName: (tag) => queryChildChain(documentElement, tag),
       getSelection: () => selection,
     },
   };
@@ -1403,6 +1404,141 @@ test("after a reload a queued selector that names only the clicked element reope
   assert.equal(sdk.cards().length, cardsBefore);
   assert.equal(sdk.posted.at(-1).type, "lavish:editQueuedAnchor");
   assert.equal(sdk.posted.at(-1).selector, "body > p");
+});
+
+// LAVISH-FORK: the chrome also names the tag and text each queued note's element had, so a selector
+// that a reload moved onto a neighbour does not hand it the note.
+function reloadCards(titles) {
+  const sdk = bootSdk({ structuralQueries: true });
+  const headings = titles.map((title) => appendTo(appendTo(sdk.body, createElement("section")), cell("h2", title)));
+  return { sdk, headings };
+}
+
+function announceNote(sdk, selector, { tag = "h2", text = "Beta" } = {}) {
+  sdk.sendChromeMessage({ type: "lavish:queuedAnchors", selectors: [selector], elements: [{ selector, tag, text }] });
+}
+
+for (const { label, selector } of [
+  { label: "the selector the page builds", selector: "html > body > section:nth-of-type(2) > h2" },
+  { label: "a selector written differently", selector: "body > section:nth-of-type(2) > h2" },
+]) {
+  test(`after a reload a card added above does not hand its neighbour the note: ${label}`, () => {
+    const { sdk, headings } = reloadCards(["New", "Alpha", "Beta", "Gamma"]);
+    announceNote(sdk, selector);
+    const cardsBefore = sdk.cards().length;
+
+    sdk.click(headings[1]);
+
+    assert.notEqual(sdk.posted.at(-1)?.type, "lavish:editQueuedAnchor", "Alpha reopened the note on Beta");
+    assert.equal(sdk.cards().length, cardsBefore + 1);
+  });
+}
+
+test("after a reload a note still reopens on its own element when that was reworded", () => {
+  const { sdk, headings } = reloadCards(["Alpha", "Beta, reworded", "Gamma"]);
+  // A contents link that kept the old title is not the heading.
+  appendTo(sdk.body, cell("a", "Beta"));
+  const selector = "html > body > section:nth-of-type(2) > h2";
+  announceNote(sdk, selector);
+  const cardsBefore = sdk.cards().length;
+
+  sdk.click(headings[1]);
+
+  assert.equal(sdk.cards().length, cardsBefore);
+  assert.equal(sdk.posted.at(-1).type, "lavish:editQueuedAnchor");
+  assert.equal(sdk.posted.at(-1).selector, selector);
+});
+
+// The neighbour's own note takes the same selector string, and the page remembers the neighbour under
+// it. With that note removed, the chrome names the older note there again.
+test("a note removed from the neighbour does not leave it the older note on the same selector", () => {
+  const { sdk, headings } = reloadCards(["New", "Alpha", "Beta", "Gamma"]);
+  const selector = "html > body > section:nth-of-type(2) > h2";
+  announceNote(sdk, selector);
+  sdk.click(headings[1]);
+  assert.equal(sdk.queue("about alpha").prompt.selector, selector);
+  announceNote(sdk, selector, { text: "Alpha" });
+  sdk.click(headings[1]);
+  assert.equal(sdk.posted.at(-1).type, "lavish:editQueuedAnchor", "its own note reopens");
+
+  announceNote(sdk, selector);
+  const cardsBefore = sdk.cards().length;
+  sdk.click(headings[1]);
+
+  assert.equal(sdk.cards().length, cardsBefore + 1, "Alpha reopened the note on Beta");
+});
+
+// The chrome hands a click back when the note is already Sending. The card then belongs on the element
+// that was clicked, not on the neighbour still remembered under its selector.
+test("a click handed back opens the card on the note's element, not on a remembered neighbour", () => {
+  const { sdk, headings } = reloadCards(["New", "Alpha", "Beta", "Gamma"]);
+  const selector = "html > body > section:nth-of-type(2) > h2";
+  sdk.setDocumentQuery((query) => queryChildChain(sdk.body.parentElement, query)[0] || null);
+  announceNote(sdk, selector);
+  sdk.click(headings[1]);
+  sdk.queue("about alpha");
+  announceNote(sdk, selector);
+  headings[0].parentElement.remove();
+  sdk.click(headings[2]);
+  assert.equal(sdk.posted.at(-1).type, "lavish:editQueuedAnchor", "Beta has its selector back");
+
+  sdk.sendChromeMessage({ type: "lavish:annotateElement", selector });
+
+  assert.equal(sdk.queue("one more thing").prompt.text, "Beta");
+});
+
+// For an element without text the prompt carries the text of whatever has focus, which can be the page's.
+test("an element without text keeps its note in the page that queued it", () => {
+  const { sdk, headings } = reloadCards(["Alpha", "", "Gamma"]);
+  sdk.click(headings[1]);
+  const { selector } = sdk.queue("add a title").prompt;
+  const added = createElement("section");
+  added.parentElement = sdk.body;
+  sdk.body.children.unshift(added);
+  announceNote(sdk, selector, { text: "Alpha Gamma" });
+  const cardsBefore = sdk.cards().length;
+
+  sdk.click(headings[1]);
+
+  assert.equal(sdk.cards().length, cardsBefore);
+  assert.equal(sdk.posted.at(-1).type, "lavish:editQueuedAnchor");
+});
+
+// Known limit: with the old text on another element of the same tag, a reworded element looks like a
+// neighbour. The click opens a fresh card, and the note stays in the queue.
+test("after a reload a reworded element gets a fresh card while another one has its old text", () => {
+  const { sdk, headings } = reloadCards(["Beta", "Done", "Beta"]);
+  announceNote(sdk, "html > body > section:nth-of-type(2) > h2");
+  const cardsBefore = sdk.cards().length;
+
+  sdk.click(headings[1]);
+
+  assert.equal(sdk.cards().length, cardsBefore + 1);
+});
+
+// Many cells say "Yes": another element with the note's text is no sign of a move while the
+// clicked one still has it too.
+test("after a reload a note reopens on its unchanged element though others have the same text", () => {
+  const { sdk, headings } = reloadCards(["Beta", "Beta", "Beta"]);
+  announceNote(sdk, "html > body > section:nth-of-type(2) > h2");
+  const cardsBefore = sdk.cards().length;
+
+  sdk.click(headings[1]);
+
+  assert.equal(sdk.cards().length, cardsBefore);
+  assert.equal(sdk.posted.at(-1).type, "lavish:editQueuedAnchor");
+});
+
+// An image has no text, and every other image would match that.
+test("after a reload a note on an element without text goes by its selector alone", () => {
+  const { sdk, headings } = reloadCards(["", "Captioned", ""]);
+  announceNote(sdk, "html > body > section:nth-of-type(2) > h2", { text: "" });
+  const cardsBefore = sdk.cards().length;
+
+  sdk.click(headings[1]);
+
+  assert.equal(sdk.cards().length, cardsBefore);
+  assert.equal(sdk.posted.at(-1).type, "lavish:editQueuedAnchor");
 });
 
 // A text note is about the words, so no click reopens it, and it must not take over an element
