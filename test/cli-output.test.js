@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -2970,4 +2970,16 @@ test("design output owns the library icon directive and the diagram playbook poi
   assert.match(diagram, /whiteboard_tooling\.library_icons/);
   assert.doesNotMatch(diagram, /%% lavish-icon/, "the syntax has one owner surface");
   assert.doesNotMatch(JSON.stringify(createHomeOutput({ bin: "lavish-axi", sessions: [] })), /lavish-icon|libraries/);
+});
+
+// LAVISH-HARDENED: since 0.1.101 upstream's help links to its reference on GitHub, which describes another
+// build: publishing, Tailscale, setup. Here help points at this checkout's README.
+test("no guidance links to upstream's repository", async () => {
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+  for (const file of (await readdir(src)).filter((name) => name.endsWith(".js"))) {
+    const source = await readFile(path.join(src, file), "utf8");
+    for (const name of ["github.com/kunchenguid/lavish-axi", "USER_REFERENCE_URL", "docs/reference.md"]) {
+      assert.ok(!source.includes(name), `src/${file} carries ${name}`);
+    }
+  }
 });

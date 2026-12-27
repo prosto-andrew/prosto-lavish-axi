@@ -57,3 +57,19 @@ test("upstream's executable lookup before the Tailscale probe (#467) is not in t
     assert.ok(!source.includes(name), `src/tailscale.js carries #467's ${name}`);
   }
 });
+
+// LAVISH-HARDENED: upstream 0.1.102 tells a Tailscale timeout from a stopped Tailscale (#535) and can bind
+// its address later, in a running server. This build has no probe, and parts of it merge silently.
+test("upstream's Tailscale timeout handling (#535) is not in this build", async () => {
+  for (const file of ["tailscale.js", "server.js"]) {
+    const source = await readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
+    for (const name of [
+      "TAILSCALE_COMMAND_FAILED",
+      "adoptInitialTailscaleNetwork",
+      "boundTailscaleAddressRemoved",
+      "localAddresses",
+    ]) {
+      assert.ok(!source.includes(name), `src/${file} carries #535's ${name}`);
+    }
+  }
+});

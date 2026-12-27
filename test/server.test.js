@@ -20,6 +20,7 @@ import {
   artifactContentSecurityPolicy,
   buildAllowedHostnames,
   CHROME_BOOT_FAILSAFE_MS,
+  CHROME_CONTENT_SECURITY_POLICY,
   CHROME_LAYOUT_GATE_MAX_HOLD_MS,
   createChromeHtml,
   createSdkJs,
@@ -2172,6 +2173,38 @@ test("the session chrome page refuses to be framed", async () => {
   }
 });
 
+// LAVISH-HARDENED: upstream 0.1.103 drops X-Frame-Options and Content-Security-Policy for the hostnames
+// listed in LAVISH_AXI_ALLOW_FRAMING (#543). Here Content-Security-Policy carries the review page's whole
+// policy, so the variable is not read (specs/2026-10-13-upstream-sync-0.1.87-design.md 17.3).
+test("LAVISH_AXI_ALLOW_FRAMING never drops the review page's policy", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lavish-framing-"));
+  const artifact = path.join(dir, "artifact.html");
+  await writeFile(artifact, "<!doctype html><html><body>review</body></html>");
+  const server = await serve({
+    port: 0,
+    stateFile: path.join(dir, "state.json"),
+    env: { LAVISH_AXI_ALLOW_FRAMING: "proxy.example 127.0.0.1" },
+    allowedHosts: ["proxy.example"],
+    idleTimeoutMs: null,
+  });
+  try {
+    const opened = await rawRequest(server.port, "/api/sessions", {
+      method: "POST",
+      body: JSON.stringify({ file: artifact }),
+    });
+    const { key } = JSON.parse(opened.body);
+    for (const headers of [{}, { "x-forwarded-host": "proxy.example" }]) {
+      const page = await rawRequest(server.port, `/session/${key}`, { headers });
+      assert.equal(page.status, 200);
+      assert.equal(page.headers["x-frame-options"], "DENY");
+      assert.equal(page.headers["content-security-policy"], CHROME_CONTENT_SECURITY_POLICY);
+    }
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 // LAVISH-HARDENED: the chrome page shows artifact-chosen content (its tab icon) and frames the
 // artifact, whose own navigations only the chrome's frame-src can stop. With no source list it
 // fetched an artifact's external icon on every open and let the artifact frame walk to any host.
@@ -3906,7 +3939,7 @@ test("stale diagnostic passes are ignored after a newer artifact load", async ()
   }
 });
 
-test("stale layout prompts return a conflict without entering feedback", async () => {
+test("stale layout prompts alone return 409 and a mixed Send & End delivers only the valid feedback", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "lavish-serve-"));
   const artifact = path.join(dir, "artifact.html");
   await writeFile(artifact, "<!doctype html><html><body></body></html>");
@@ -3969,6 +4002,49 @@ test("stale layout prompts return a conflict without entering feedback", async (
         .status,
       "waiting",
     );
+
+    const poll = () =>
+      pollFetch(`${base}/api/poll?file=${encodeURIComponent(artifact)}&timeoutMs=100`).then((res) => res.json());
+    const postMixed = () =>
+      fetch(`${base}/api/${key}/prompts`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({
+          endSession: true,
+          prompts: [
+            { ...prepared.prompt, tag: "layout-warnings", prompt_id: "stale" },
+            { prompt: "Keep the chart", tag: "message", prompt_id: "note" },
+          ],
+        }),
+      });
+    const mixed = await postMixed();
+    assert.equal(mixed.status, 200);
+    const queued = await mixed.json();
+    assert.equal(queued.status, "queued");
+    assert.equal(queued.pending_prompts, 1);
+    assert.deepEqual(queued.rejected_warning_ids, [recorded.warnings[0].id]);
+    assert.deepEqual(queued.rejected_prompt_ids, ["stale"]);
+    assert.equal(queued.warnings[0].status, "resolved");
+    assert.deepEqual(
+      queued.chat.map((entry) => entry.prompt_id),
+      ["note"],
+    );
+    const feedback = await poll();
+    assert.equal(feedback.status, "feedback");
+    assert.deepEqual(
+      feedback.prompts.map((prompt) => prompt.prompt),
+      ["Keep the chart"],
+    );
+    assert.ok(!feedback.session_ended);
+    const retry = await postMixed();
+    assert.equal(retry.status, 409);
+    const retryConflict = await retry.json();
+    assert.deepEqual(retryConflict.rejected_prompt_ids, ["stale"]);
+    assert.deepEqual(
+      retryConflict.chat.map((entry) => entry.prompt_id),
+      ["note"],
+    );
+    assert.equal((await poll()).status, "waiting");
   } finally {
     await server.close();
     await rm(dir, { recursive: true, force: true });

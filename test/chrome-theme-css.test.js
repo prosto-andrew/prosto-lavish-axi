@@ -205,6 +205,16 @@ test("light variants switch the frame to a light color scheme", () => {
   assert.equal(block("body.lavish").get("color-scheme"), "dark");
 });
 
+// LAVISH-FORK: upstream 0.1.104 gives the artifact frame a color scheme of its own (#545), so there the
+// artifact follows the system. Here it follows the editor theme, through the color-scheme its frame
+// inherits from body.lavish, and that rule merges without a conflict.
+test("only the chrome's body sets a color scheme (#545 is not in this build)", () => {
+  assert.deepEqual(
+    all.filter((decl) => decl.property === "color-scheme").map((decl) => decl.selector),
+    ["body.lavish", ':root[data-lavish-scheme="light"] body.lavish'],
+  );
+});
+
 /** @param {string} hex */
 function luminance(hex) {
   const value = Number.parseInt(hex.slice(1), 16);

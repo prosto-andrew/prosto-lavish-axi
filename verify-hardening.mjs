@@ -53,7 +53,7 @@ function mustNotExist(rel) {
 
 // The upstream release this tree was last merged from and audited against. The launchers
 // defer to this pin through --quiet. Bump it only after re-running every check.
-const AUDITED_VERSION = "0.1.100";
+const AUDITED_VERSION = "0.1.104";
 
 check(`checkout is the audited version ${AUDITED_VERSION}`, () => {
   const pkg = JSON.parse(read("package.json"));
@@ -714,7 +714,9 @@ check("user docs never send the reader to the upstream package", () => {
     .filter((name) => name.endsWith(".md"))
     .map((name) => `docs/${name}`);
   const hits = [];
-  for (const file of ["README.md", "AGENTS.md", ...docs]) {
+  // Upstream ships README translations since 0.1.101, each with its own install steps.
+  const readmes = readdirSync(root).filter((name) => /^README.*\.md$/.test(name));
+  for (const file of [...readmes, "AGENTS.md", ...docs]) {
     read(file)
       .split("\n")
       .forEach((line, index) => {
@@ -729,7 +731,7 @@ check("user docs never send the reader to the upstream package", () => {
   if (hits.length) {
     throw new Error(`${hits.length} line(s) send the reader to the upstream package: ${hits.slice(0, 3).join("; ")}`);
   }
-  return "README, AGENTS.md and docs/ name only the launcher";
+  return "every README, AGENTS.md and docs/ name only the launcher";
 });
 
 check("server binds and dials loopback only after the upstream merge", () => {
