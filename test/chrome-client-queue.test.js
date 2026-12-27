@@ -340,6 +340,8 @@ async function createChromeHarness({
         this.parentElement = null;
       },
       focus() {
+        // LAVISH-FORK: a browser does not focus a disabled control.
+        if (this.disabled) return;
         this.focused = true;
         activeElement = this;
         focusLog.push(this.id);
@@ -3288,6 +3290,145 @@ test("issues past the limit of one prompt stay selected in the open drawer", asy
   assert.equal(chrome.element("warningsSelected").textContent, "None selected");
   assert.equal(chrome.element("warningsDrawer").hidden, true, "nothing is left to queue");
   assert.equal(chrome.focusLog.at(-1), "warningsButton");
+});
+
+// LAVISH-FORK: two issues with the first one selected and its queue request on the way. The test answers
+// each request itself; an aborted one rejects, as a browser's fetch does.
+async function createChromeQueueingLayoutFix() {
+  const requests = [];
+  const warnings = [warningPayload(), warningPayload({ id: "w2", selector: "p" })];
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      if (!String(url).endsWith("/layout-warnings/queue")) return { ok: true, json: async () => ({}) };
+      const { ids } = JSON.parse(init.body);
+      return new Promise((resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+        requests.push({
+          ids,
+          aborted: () => init.signal?.aborted === true,
+          fail: () => resolve({ ok: false, status: 500 }),
+          answer: (answered = { warnings }) => {
+            const target = { type: "layout-warnings", artifact_revision: 1, warnings: ids.map((id) => ({ id })) };
+            const prompt = { prompt: "Fix " + ids.join(", "), text: "Layout issues", target };
+            resolve({ ok: true, json: async () => ({ ...answered, prompt }) });
+          },
+        });
+      });
+    },
+  });
+  const sendWarnings = () =>
+    chrome.eventSource().listeners.get("layout-warnings")({ data: JSON.stringify({ warnings }) });
+  const select = (index) => {
+    const checkbox = chrome.warningRows()[index].children[0];
+    checkbox.checked = true;
+    checkbox.dispatch("change");
+  };
+  const button = chrome.element("warningsQueueButton");
+  const queuedPrompts = () => chrome.queued().map((prompt) => prompt.prompt);
+  sendWarnings();
+  select(0);
+  button.click();
+  return { chrome, requests, button, select, sendWarnings, queuedPrompts };
+}
+
+// LAVISH-FORK: anything that recounted the selection used to turn the button on again under a running
+// request, and the second press queued the same issues twice.
+test("selecting another issue does not turn the queue button on under a running request", async () => {
+  const { chrome, requests, button, select, queuedPrompts } = await createChromeQueueingLayoutFix();
+
+  select(1);
+  assert.equal(chrome.element("warningsSelected").textContent, "2 selected");
+  assert.equal(button.disabled, true);
+
+  requests[0].answer();
+  await flushPromises();
+
+  assert.deepEqual(queuedPrompts(), ["Fix w1"]);
+  assert.equal(chrome.element("warningsSelected").textContent, "1 selected", "the new selection is kept");
+  assert.equal(button.disabled, false);
+});
+
+test("a live layout update does not turn the queue button on under a running request", async () => {
+  const { button, sendWarnings } = await createChromeQueueingLayoutFix();
+
+  sendWarnings();
+
+  assert.equal(button.disabled, true);
+});
+
+test("queueing layout fixes again under a running request sends nothing", async () => {
+  const { requests, button, queuedPrompts } = await createChromeQueueingLayoutFix();
+  assert.equal(button.disabled, true);
+
+  button.onclick();
+  for (const request of requests) request.answer();
+  await flushPromises();
+
+  assert.deepEqual(
+    requests.map((request) => request.ids),
+    [["w1"]],
+  );
+  assert.deepEqual(queuedPrompts(), ["Fix w1"]);
+});
+
+test("a failed layout fix request turns the queue button on for a retry", async () => {
+  const { requests, button, queuedPrompts } = await createChromeQueueingLayoutFix();
+
+  requests[0].fail();
+  await flushPromises();
+  assert.equal(button.disabled, false);
+
+  button.click();
+  requests[1].answer();
+  await flushPromises();
+  assert.deepEqual(queuedPrompts(), ["Fix w1"]);
+});
+
+test("a layout fix request without an answer is given up after five seconds", async () => {
+  const { chrome, requests, button, queuedPrompts } = await createChromeQueueingLayoutFix();
+
+  chrome.runTimers(5000);
+  await flushPromises();
+  assert.equal(button.disabled, false);
+  assert.equal(chrome.element("sendHint").hidden, false);
+  assert.match(chrome.element("sendHint").textContent, /could not prepare the selected layout fixes/i);
+
+  button.click();
+  requests[1].answer();
+  await flushPromises();
+  assert.deepEqual(queuedPrompts(), ["Fix w1"]);
+  assert.equal(chrome.element("sendHint").hidden, true);
+});
+
+test("an answered layout fix request turns the queue button on even without a new list of issues", async () => {
+  const { chrome, requests, button, select } = await createChromeQueueingLayoutFix();
+
+  select(1);
+  requests[0].answer({});
+  await flushPromises();
+
+  assert.equal(chrome.element("warningsSelected").textContent, "1 selected");
+  assert.equal(button.disabled, false);
+});
+
+test("Send & End waits for a layout fix request under its own limit", async () => {
+  const { chrome, requests, button, queuedPrompts } = await createChromeQueueingLayoutFix();
+  chrome.element("sendAndEnd").click();
+  assert.equal(button.disabled, true);
+  chrome.runTimers(5000);
+  await flushPromises();
+  assert.equal(requests[0].aborted(), false, "pressed later, Send & End may still wait longer than the button");
+  assert.match(chrome.element("sendHint").textContent, /within 5 seconds/i);
+  assert.equal(button.disabled, false);
+
+  button.click();
+  requests[0].answer();
+  await flushPromises();
+  assert.equal(button.disabled, true, "the late answer leaves the retry running");
+
+  requests[1].answer();
+  await flushPromises();
+  assert.deepEqual(queuedPrompts(), ["Fix w1"]);
 });
 
 // LAVISH-FORK: the stylesheet shows four lines of a target, so the whole selector is on hover.
