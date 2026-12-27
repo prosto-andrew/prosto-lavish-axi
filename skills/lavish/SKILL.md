@@ -10,7 +10,6 @@ metadata:
 # Lavish Editor (local hardened build)
 
 Lavish Editor opens agent-generated HTML in the browser so a human can annotate it and send feedback back to the agent.
-Reach for it when a plan, comparison, diagram, table, code view, report, prototype, or review loop will be clearer as a page than as prose.
 
 This machine runs a **locally built, hardened copy** of lavish-axi 0.1.104. Publishing to any third-party host, telemetry, network binding beyond loopback, persistent hook installation, and CDN asset loading have been removed from its source. Everything below depends on running that copy and no other.
 
@@ -36,11 +35,13 @@ The pinned CLI's own guidance is trusted — it was audited and patched at this 
 - `lavish-safe design` — design direction priority and the local style snippet
 - `lavish-safe playbook <id>` — focused artifact guidance (`lavish-safe playbook` lists ids)
 
-Create artifacts under `.lavish/` in the current working directory unless the user says otherwise. Open a review session with `lavish-safe <html-file>`, then wait for feedback with `lavish-safe poll <html-file>` and keep that poll in the foreground.
+Create artifacts under `.lavish/` in the current working directory unless the user says otherwise. Open a review session with `lavish-safe <html-file>`, then wait for feedback with `lavish-safe poll <html-file>`. Keep that poll in the foreground, or in a background task that wakes you when it ends: Claude Code stops a foreground command after 10 minutes at most.
 
-Styling comes from this machine's own Lavish server (`/design/...`), not a CDN, so artifacts render with no outbound request. `export` inlines those files, so a standalone copy stays styled offline. Opened directly from disk, an artifact that uses them is unstyled, so hand over an `export` copy rather than the source file.
+On Windows, send a reply with a double quote, line break or any of `&|<>^%` through a UTF-8 `--agent-reply-file`: PowerShell and cmd.exe cut it or run part of it, yet the CLI reports `sent`.
 
-**Diagrams: prefer hand-authored inline SVG.** It is the skill's default anyway, and it survives `export` as a fully self-contained file. Reach for a Mermaid `.mermaid` container only when the user explicitly asks for an _editable whiteboard_ — Mermaid loads from the local Lavish server, so its diagrams render only inside a Lavish review: an exported or directly opened copy shows the Mermaid source as text. Say that when handing such a file over.
+Styling comes from this machine's own Lavish server (`/design/...`), not a CDN, so artifacts render with no outbound request. `export` inlines those files, so a standalone copy stays styled offline. Opened directly from disk, an artifact that uses them is unstyled, so hand over an `export` copy.
+
+**Diagrams: prefer hand-authored inline SVG.** It survives `export` as a self-contained file. Reach for a Mermaid `.mermaid` container only when the user explicitly asks for an _editable whiteboard_ — Mermaid loads from the local Lavish server, so its diagrams render only inside a Lavish review: an exported or directly opened copy shows the Mermaid source as text. Say that when handing such a file over.
 
 ## Privacy hygiene
 

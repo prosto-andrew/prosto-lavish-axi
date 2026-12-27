@@ -121,7 +121,7 @@ Each line is the rule. [docs/invariants.md](docs/invariants.md) has the failure 
 - Exports strip the injected SDK and escape inlined `</script>`/`</style>`. [Export (local-asset inlining)](docs/invariants.md#export-local-asset-inlining).
 - Nothing publishes. `share`, its route, the chrome's publish action and the host client are removed, and no change may add a path that sends an artifact off this machine; `verify-hardening.mjs` checks it. [Hosted sharing (ht-ml.app)](docs/invariants.md#hosted-sharing-ht-mlapp).
 - `DESIGN_PRIORITY_RULE` is stated once in `src/design-reference.js`. Do not restate it. Do not hardcode one Mermaid theme. [AXI integration](docs/invariants.md#axi-integration).
-- Poll wake-path guidance comes only from `POLL_WAKE_PATH_RULES`. [AXI integration](docs/invariants.md#axi-integration).
+- Poll wake-path guidance comes only from `POLL_WAKE_PATH_RULES`; the skill stub keeps one sentence of its own. [AXI integration](docs/invariants.md#axi-integration).
 - The internal brand skill keeps `metadata.internal: true`. The generated skill omits a `version` frontmatter field. [AXI integration](docs/invariants.md#axi-integration).
 - `plugin.json` and `skills/lavish` stay in `package.json` `files`. Skill frontmatter stays inside `validateSkillMarkdown`'s allowed shape. Do not ship `mcp.json`. [Agent Plugins packaging](docs/invariants.md#agent-plugins-packaging).
 - `setup` is removed: nothing installs hooks or registers this build with an agent client, and nothing writes agent configuration outside the project; `verify-hardening.mjs` checks it. [Agent Plugins packaging](docs/invariants.md#agent-plugins-packaging).

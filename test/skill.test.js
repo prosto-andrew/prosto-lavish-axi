@@ -142,6 +142,29 @@ test("createSkillMarkdown says where styling and Mermaid render and where autosa
   assert.match(md, /whiteboard autosaves and attached images in `~\/\.lavish-axi\/`/);
 });
 
+test("createSkillMarkdown lets the poll run in a background task that wakes the agent", () => {
+  // LAVISH-HARDENED: the stub allowed only a foreground poll, which Claude Code stops after 10
+  // minutes at most, while the CLI allows a background job whose end wakes the same agent.
+  const md = createSkillMarkdown();
+  assert.match(md, /Keep that poll in the foreground, or in a background task that wakes you when it ends/);
+  assert.match(md, /Claude Code stops a foreground command after 10 minutes at most/);
+});
+
+test("createSkillMarkdown sends a reply that PowerShell or cmd.exe would cut or run through a file", () => {
+  // LAVISH-HARDENED: PowerShell 5.1 passes a double quote on unescaped, and the launcher it starts is a
+  // .cmd file, so cmd.exe parses the reply too.
+  // The cut reply still answers `sent`, so only a rule known beforehand protects it.
+  const rule = createSkillMarkdown()
+    .split("\n")
+    .find((line) => line.startsWith("On Windows, "));
+  assert.ok(rule, "the stub carries the Windows reply rule");
+  assert.match(rule, /UTF-8 `--agent-reply-file`/);
+  assert.match(rule, /double quote/);
+  assert.match(rule, /line break/);
+  const marks = rule.match(/any of `([^`]+)`/)?.[1] ?? "";
+  for (const mark of "&|<>^%") assert.ok(marks.includes(mark), `names ${mark}`);
+});
+
 test("createSkillMarkdown never hands the agent a package runner", () => {
   // The whole point of the stub: an installed copy must not teach an agent to fetch the
   // upstream package. Every invocation it shows goes through the local launcher. The
