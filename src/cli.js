@@ -33,6 +33,7 @@ import { LAVISH_CLIENT_CLI, LAVISH_CLIENT_HEADER, resolveDesignAssetPath, serve 
 import { ARTIFACT_HTML_ERROR, isArtifactPathError, isHtmlPath, resolveAllowedArtifactFile } from "./artifact-path.js";
 import { BUILD_ID } from "./build-id.js";
 import { canonicalFile, sessionKey, SessionStore } from "./session-store.js";
+import { shellPath } from "./shell-path.js";
 import { guardSetTypeOfService } from "./socket-tos-guard.js";
 import { initDefaultTelemetry } from "./telemetry.js";
 import { excalidrawLibrariesDir, loadExcalidrawLibraries } from "./whiteboard-library-store.js";
@@ -87,8 +88,14 @@ export const POLL_WAKE_PATH_RULES = Object.freeze([
 ]);
 export const POLL_SEND_AND_END_RULE =
   "`Send & End` ends the session. Its final feedback is still delivered once. After that response, polling stops, and the agent must not reopen the session uninvited.";
+// LAVISH-FORK: PowerShell 5.1 passes a double quote on unescaped, and it starts this build through lavish-safe.cmd,
+// so cmd.exe parses the reply as well. The CLI receives what is left, posts it and reports `sent`: nothing here can
+// detect that.
+const WINDOWS_REPLY_RULE =
+  "On Windows, also put a reply that has a double quote, a line break or any of `& | < > ^ %` into a UTF-8 file, not stdin, for `--agent-reply-file`: PowerShell and cmd.exe cut it there or run the rest as a command, and the CLI still reports `sent`.";
 export const POLL_AGENT_REPLY_RULE =
-  "Keep the reply concise. Only when a longer reply is genuinely necessary, use Markdown structure - blank-line paragraphs, `- ` / `1. ` lists, `## ` headings - so it renders scannably instead of a wall of text, and pass that body with `--agent-reply-file <path>` (`-` reads stdin) so newlines survive quoting.";
+  "Keep the reply concise. Only when a longer reply is genuinely necessary, use Markdown structure - blank-line paragraphs, `- ` / `1. ` lists, `## ` headings - so it renders scannably instead of a wall of text, and pass that body with `--agent-reply-file <path>` (`-` reads stdin) so newlines survive quoting. " +
+  WINDOWS_REPLY_RULE;
 const POLL_AGENT_REPLY_HELP_POINTER =
   "The Conversation panel's Markdown subset is in README's Feedback controls bullet.";
 const POLL_AGENT_REPLY_NEXT_POINTER =
@@ -245,8 +252,11 @@ export function createHomeOutput({ bin, sessions, includeSessions = true, agent 
       "Unless the user specifies another location, create HTML artifacts in the current working directory under `.lavish/`",
       "Lavish serves the html file through a local express.js server. If your html needs to reference other filesystem assets such as images, CSS, fonts, and local scripts, copy them into the same directory as the HTML file, then reference them with relative paths from that directory. Never prepend `/` to those asset paths - root paths won't work",
       `Run \`lavish-safe poll <html-file>\` to wait for user feedback. It long-polls and stays silent until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period, so leave it running - never kill it. Detected layout issues never return this poll: the browser files them in the user's Layout issues inbox in the Lavish top bar, and they arrive as an ordinary tag "layout-warnings" prompt only when the user selects them and queues the fixes. Never edit the artifact to chase a layout issue the user has not queued. The only exception is a fatal artifact_failures response, which means the review surface itself could not be used. ${pollExecutionGuidance({ agent })} ${POLL_SEND_AND_END_RULE}`,
-      'Run `lavish-safe reply <html-file> --agent-reply "<message>"` to show a concise reply and exit once Lavish Editor accepts it, when you are handing a result back and are not about to long-poll. The board stops showing Working only after this command exits 0. Use `lavish-safe poll <html-file> --agent-reply "<message>"` when that reply should be followed by another wait for feedback. A longer reply uses `--agent-reply-file <path>` (`-` reads stdin) on either command. Run `lavish-safe reply --help` for the receipt contract',
-      'Mermaid is the whiteboard opt-in, not the diagram default: only when the user asks for an editable whiteboard, author that diagram as Mermaid in a `.mermaid` container. Rendered Mermaid diagrams there become embedded, editable Excalidraw whiteboards in the browser (click a diagram to unlock editing; a Fullscreen action opens it over the whole viewport) - flowchart, sequence, class, ER, and state diagrams convert to editable shapes; other types embed as an image to draw on. Scenes autosave locally; an unmodified autosave silently re-converts when a reload changes the Mermaid source. If the reviewer edited the scene, they choose to re-convert and discard saved edits or keep editing the saved scene. Standalone and exported copies still render plain Mermaid. Queue feedback adds a prompt to the Conversation panel; when the user sends it, poll returns a tag "whiteboard" prompt carrying a bounded edit summary plus local scenePath (.excalidraw JSON) and previewPath (PNG) files - read the summary first, open the files only when needed, then apply the edits by updating the Mermaid source in the artifact (never try to write the scene back)',
+      'Run `lavish-safe reply <html-file> --agent-reply "<message>"` to show a concise reply and exit once Lavish Editor accepts it, when you are handing a result back and are not about to long-poll. The board stops showing Working only after this command exits 0. Use `lavish-safe poll <html-file> --agent-reply "<message>"` when that reply should be followed by another wait for feedback. A longer reply uses `--agent-reply-file <path>` (`-` reads stdin) on either command. ' +
+        WINDOWS_REPLY_RULE +
+        " Run `lavish-safe reply --help` for the receipt contract",
+      // LAVISH-FORK: upstream's exported copies load Mermaid from a CDN and still draw; this build's cannot.
+      'Mermaid is the whiteboard opt-in, not the diagram default: only when the user asks for an editable whiteboard, author that diagram as Mermaid in a `.mermaid` container. Rendered Mermaid diagrams there become embedded, editable Excalidraw whiteboards in the browser (click a diagram to unlock editing; a Fullscreen action opens it over the whole viewport) - flowchart, sequence, class, ER, and state diagrams convert to editable shapes; other types embed as an image to draw on. Scenes autosave locally; an unmodified autosave silently re-converts when a reload changes the Mermaid source. If the reviewer edited the scene, they choose to re-convert and discard saved edits or keep editing the saved scene. Standalone and exported copies show the Mermaid source as text: the module loads only from this machine\'s Lavish server. Queue feedback adds a prompt to the Conversation panel; when the user sends it, poll returns a tag "whiteboard" prompt carrying a bounded edit summary plus local scenePath (.excalidraw JSON) and previewPath (PNG) files - read the summary first, open the files only when needed, then apply the edits by updating the Mermaid source in the artifact (never try to write the scene back)',
       "Run `lavish-safe end <html-file>` to end a session as the agent - ending it this way still allows a plain reopen later. When the user ends it from the browser instead, a later `lavish-safe <html-file>` refuses to reopen it without `--reopen`",
       "Run `lavish-safe export <html-file> [--out <path>]` to write a portable copy of the artifact - one HTML file with its LOCAL assets inlined - so it opens with no Lavish server and no sibling files. Remote CDN/font references are left as links, so it needs network to render those. Users can also export from the browser chrome's overflow menu",
       // LAVISH-HARDENED: share help entry removed - publishing does not exist in this build.
@@ -288,7 +298,7 @@ export function createOpenOutput({
   stateWarning = undefined,
 }) {
   const selfPaintPrefix = selfPaintWarning
-    ? `First fix the unpainted page surface flagged in self_paint_warning and save - Lavish live-reloads the artifact automatically, so you do not need to re-run \`lavish-safe ${file}\`. `
+    ? `First fix the unpainted page surface flagged in self_paint_warning and save - Lavish live-reloads the artifact automatically, so you do not need to re-run \`lavish-safe ${shellPath(file)}\`. `
     : "";
   // A failed bind is invisible to the person holding a review link at that address - the page
   // simply does not load - so the agent is told to pass it on rather than leave it in a field.
@@ -305,7 +315,7 @@ export function createOpenOutput({
     ...(networkWarning ? { network_warning: networkWarning } : {}),
     ...(stateWarning ? { state_warning: stateWarning } : {}),
     ...(selfPaintWarning ? { self_paint_warning: selfPaintWarning } : {}),
-    next_step: `${networkPrefix}${statePrefix}${selfPaintPrefix}Do not respond to the user just yet. Now you must run \`lavish-safe poll ${file}\`. This command long-polls until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period, and it stays silent the whole time - that is normal, never kill it. Layout issues the browser detects do not return this poll; they wait in the user's Layout issues inbox until the user queues them, then arrive as an ordinary tag "layout-warnings" prompt. Do not pass --timeout-ms during normal agent use. ${pollExecutionGuidance({ agent })} After applying feedback, run \`lavish-safe poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms to show a concise response in Lavish Editor and keep waiting for more feedback. If instead you are handing back a result without starting another long-poll, run \`lavish-safe reply ${file} --agent-reply "<message for the user>"\` to get an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} If the user ends the session, stop polling and do not reopen it by re-running \`lavish-safe ${file}\` unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-safe ${file} --reopen\`.`,
+    next_step: `${networkPrefix}${statePrefix}${selfPaintPrefix}Do not respond to the user just yet. Now you must run \`lavish-safe poll ${shellPath(file)}\`. This command long-polls until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period, and it stays silent the whole time - that is normal, never kill it. Layout issues the browser detects do not return this poll; they wait in the user's Layout issues inbox until the user queues them, then arrive as an ordinary tag "layout-warnings" prompt. Do not pass --timeout-ms during normal agent use. ${pollExecutionGuidance({ agent })} After applying feedback, run \`lavish-safe poll ${shellPath(file)} --agent-reply "<message for the user>"\` without --timeout-ms to show a concise response in Lavish Editor and keep waiting for more feedback. If instead you are handing back a result without starting another long-poll, run \`lavish-safe reply ${shellPath(file)} --agent-reply "<message for the user>"\` to get an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} If the user ends the session, stop polling and do not reopen it by re-running \`lavish-safe ${shellPath(file)}\` unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-safe ${shellPath(file)} --reopen\`.`,
   };
 }
 
@@ -317,7 +327,7 @@ export function createUserEndedOpenOutput({ file, url, networkWarning = undefine
   return {
     session: { file, url, status: "user-ended" },
     ...(networkWarning ? { network_warning: networkWarning } : {}),
-    next_step: `The user explicitly ended this Lavish Editor session from the browser, so \`lavish-safe ${file}\` did not reopen it. Do not reopen unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-safe ${file} --reopen\`.`,
+    next_step: `The user explicitly ended this Lavish Editor session from the browser, so \`lavish-safe ${shellPath(file)}\` did not reopen it. Do not reopen unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-safe ${shellPath(file)} --reopen\`.`,
   };
 }
 
@@ -440,7 +450,7 @@ async function pollCommand(args) {
     });
     if (response.code === "LISTENER_REPLACED") {
       throw new AxiError("Lavish Editor poll listener was replaced by a takeover", "LISTENER_REPLACED", [
-        `Re-run lavish-safe poll ${absolute} only if you intend to take over listening`,
+        `Re-run lavish-safe poll ${shellPath(absolute)} only if you intend to take over listening`,
       ]);
     }
     return createPollOutput({ file: absolute, response, agent: detectInvokingAgent(process.env) });
@@ -487,7 +497,7 @@ async function replyCommand(args) {
 function createReplyOutput(file) {
   return {
     reply: { file, status: "sent" },
-    next_step: `Lavish Editor accepted the reply for ${file} and is no longer showing Working. Run \`lavish-safe poll ${file}\` when you are ready to wait for more feedback.`,
+    next_step: `Lavish Editor accepted the reply for ${file} and is no longer showing Working. Run \`lavish-safe poll ${shellPath(file)}\` when you are ready to wait for more feedback.`,
   };
 }
 
@@ -495,7 +505,7 @@ export function pollWaitBannerText(file) {
   return (
     `[lavish-safe] Long-polling for user feedback on ${file}. This stays silent until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period - leave it running. ` +
     `Detected layout issues do NOT return this poll: they wait in the user's Layout issues inbox until the user queues them as ordinary feedback. ` +
-    `If it gets killed or times out before feedback arrives, re-run \`lavish-safe poll ${file}\` - feedback remains queued until delivery. Poll delivery consumes the response, so read it completely.`
+    `If it gets killed or times out before feedback arrives, re-run \`lavish-safe poll ${shellPath(file)}\` - feedback remains queued until delivery. Poll delivery consumes the response, so read it completely.`
   );
 }
 
@@ -507,7 +517,7 @@ export function pollWaitTickText(elapsedMs) {
 export function pollInterruptedText(file) {
   return (
     `[lavish-safe] Poll interrupted before user feedback arrived. The user may still be reviewing - ` +
-    `re-run \`lavish-safe poll ${file}\` to keep waiting; feedback remains queued until delivery. Poll delivery consumes the response, so read it completely.`
+    `re-run \`lavish-safe poll ${shellPath(file)}\` to keep waiting; feedback remains queued until delivery. Poll delivery consumes the response, so read it completely.`
   );
 }
 
@@ -542,7 +552,7 @@ export function startPollWaitReporter({
 export function createPollOutput({ file, response, agent = "generic" }) {
   if (response.status === "missing") {
     throw new AxiError("No active Lavish Editor session for this file", "NOT_FOUND", [
-      `Run \`lavish-safe ${file}\` first`,
+      `Run \`lavish-safe ${shellPath(file)}\` first`,
     ]);
   }
   if (response.status === "feedback") {
@@ -576,7 +586,7 @@ export function createPollOutput({ file, response, agent = "generic" }) {
   }
   return {
     session: { file, status: response.status || "waiting" },
-    next_step: `No user feedback arrived before the optional timeout. Run \`lavish-safe poll ${file}\` without --timeout-ms to wait indefinitely - feedback remains queued until delivery, so re-running the poll is safe while waiting. Poll delivery consumes the response, so read it completely.`,
+    next_step: `No user feedback arrived before the optional timeout. Run \`lavish-safe poll ${shellPath(file)}\` without --timeout-ms to wait indefinitely - feedback remains queued until delivery, so re-running the poll is safe while waiting. Poll delivery consumes the response, so read it completely.`,
   };
 }
 
@@ -596,20 +606,20 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
       count > 0
         ? endedBy === "user"
           ? `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then open it directly and confirm it renders without reopening this ended Lavish session. `
-          : `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then run \`lavish-safe ${file}\` to open a fresh session. `
+          : `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then run \`lavish-safe ${shellPath(file)}\` to open a fresh session. `
         : "";
     if (endedBy === "user") {
       const reopenNote =
         count > 0
           ? ""
-          : ` Only run \`lavish-safe ${file} --reopen\` if the user explicitly asks for further review or something genuinely important needs their visual attention.`;
+          : ` Only run \`lavish-safe ${shellPath(file)} --reopen\` if the user explicitly asks for further review or something genuinely important needs their visual attention.`;
       return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the user ended the session. Stop polling ${file} and do not reopen it - deliver any remaining updates directly in this conversation instead.${reopenNote}`;
     }
-    return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the Lavish Editor session ended. Stop polling ${file}. Deliver any remaining updates directly in this conversation, or run \`lavish-safe ${file}\` to open a fresh session if the user needs further visual review.`;
+    return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the Lavish Editor session ended. Stop polling ${file}. Deliver any remaining updates directly in this conversation, or run \`lavish-safe ${shellPath(file)}\` to open a fresh session if the user needs further visual review.`;
   }
   const prefix =
     count > 0 ? artifactFailuresPrefix(file, artifactFailures) : `Apply the requested changes to ${file}. `;
-  return `${prefix}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. If you are continuing to wait for feedback, run \`lavish-safe poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms to reply and keep polling. If instead you are handing back a result without starting another long-poll, run \`lavish-safe reply ${file} --agent-reply "<message for the user>"\` to post it and receive an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} The poll waits silently until the user sends more feedback, ends the session, or leaves every review window disconnected past the reconnect grace period - never kill it. ${pollExecutionGuidance({ agent })}`;
+  return `${prefix}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. If you are continuing to wait for feedback, run \`lavish-safe poll ${shellPath(file)} --agent-reply "<message for the user>"\` without --timeout-ms to reply and keep polling. If instead you are handing back a result without starting another long-poll, run \`lavish-safe reply ${shellPath(file)} --agent-reply "<message for the user>"\` to post it and receive an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} The poll waits silently until the user sends more feedback, ends the session, or leaves every review window disconnected past the reconnect grace period - never kill it. ${pollExecutionGuidance({ agent })}`;
 }
 
 // The narrow fatal path. Ordinary layout findings never reach the poll: they wait in the user's
@@ -622,14 +632,14 @@ function artifactFailuresPrefix(file, artifactFailures) {
     .map((failure) => `${failure.kind}: ${failure.detail}`)
     .slice(0, 5)
     .join("; ");
-  return `${count} fatal artifact failure${plural} detected - the review surface could not be used (${details}). Repair ${file} so it renders with all of its local assets, then re-check in the browser. Lavish live-reloads the artifact automatically after you save, so you do not need to re-run \`lavish-safe ${file}\` for this. `;
+  return `${count} fatal artifact failure${plural} detected - the review surface could not be used (${details}). Repair ${file} so it renders with all of its local assets, then re-check in the browser. Lavish live-reloads the artifact automatically after you save, so you do not need to re-run \`lavish-safe ${shellPath(file)}\` for this. `;
 }
 
 function createEndedNextStep(file, endedBy) {
   if (endedBy === "user") {
-    return `The user ended this Lavish Editor session. Stop polling ${file} - do not run \`lavish-safe ${file}\` to reopen it. Deliver any remaining updates directly in this conversation instead. Only reopen with \`lavish-safe ${file} --reopen\` if the user explicitly asks for further review or something genuinely important needs their visual attention.`;
+    return `The user ended this Lavish Editor session. Stop polling ${file} - do not run \`lavish-safe ${shellPath(file)}\` to reopen it. Deliver any remaining updates directly in this conversation instead. Only reopen with \`lavish-safe ${shellPath(file)} --reopen\` if the user explicitly asks for further review or something genuinely important needs their visual attention.`;
   }
-  return `This Lavish Editor session for ${file} has ended. Stop polling. Deliver any remaining updates directly in this conversation, or run \`lavish-safe ${file}\` to open a fresh session if the user needs further visual review.`;
+  return `This Lavish Editor session for ${file} has ended. Stop polling. Deliver any remaining updates directly in this conversation, or run \`lavish-safe ${shellPath(file)}\` to open a fresh session if the user needs further visual review.`;
 }
 
 async function endCommand(args) {
@@ -1518,7 +1528,7 @@ export async function postAgentReply(url, text, file, { timeoutMs = AGENT_REPLY_
     if (signal.aborted) throw agentReplyReceiptTimeoutError(file, timeoutMs);
     throw new AxiError("Lavish Editor server connection failed", "SERVER_ERROR", [
       "Run `lavish-safe server --verbose` or inspect `~/.lavish-axi/server.log` (`LAVISH_AXI_STATE_DIR/server.log` when set) for server startup or crash diagnostics",
-      `Re-run \`lavish-safe reply ${file} --agent-reply "<message>"\` after the server is reachable`,
+      `Re-run \`lavish-safe reply ${shellPath(file)} --agent-reply "<message>"\` after the server is reachable`,
     ]);
   }
   let payload = null;
@@ -1529,7 +1539,7 @@ export async function postAgentReply(url, text, file, { timeoutMs = AGENT_REPLY_
   }
   if (response.status === 404) {
     throw new AxiError("No active Lavish Editor session for this file", "NOT_FOUND", [
-      `Run \`lavish-safe ${file}\` first`,
+      `Run \`lavish-safe ${shellPath(file)}\` first`,
     ]);
   }
   if (response.status === 409 && payload?.status === "ended") {
@@ -1539,7 +1549,7 @@ export async function postAgentReply(url, text, file, { timeoutMs = AGENT_REPLY_
   }
   if (!response.ok || payload?.status !== "sent") {
     throw new AxiError(`Lavish Editor did not accept the agent reply (${response.status})`, "SERVER_ERROR", [
-      `Confirm the session is open with \`lavish-safe ${file}\`, then re-run \`lavish-safe reply ${file}\``,
+      `Confirm the session is open with \`lavish-safe ${shellPath(file)}\`, then re-run \`lavish-safe reply ${shellPath(file)}\``,
     ]);
   }
   return payload;
@@ -1551,7 +1561,7 @@ function agentReplyReceiptTimeoutError(file, timeoutMs) {
     "SERVER_ERROR",
     [
       "Run `lavish-safe server --verbose` or inspect `~/.lavish-axi/server.log` (`LAVISH_AXI_STATE_DIR/server.log` when set) for server diagnostics",
-      `Check the Lavish Editor conversation for the reply before re-running \`lavish-safe reply ${file}\`, so it is not posted twice`,
+      `Check the Lavish Editor conversation for the reply before re-running \`lavish-safe reply ${shellPath(file)}\`, so it is not posted twice`,
     ],
   );
 }
@@ -1638,7 +1648,10 @@ async function readAgentReplyStream(stream, tooLargeHelp) {
     }
     chunks.push(chunk);
   }
-  const text = Buffer.concat(chunks, bytes).toString("utf8");
+  // LAVISH-FORK: PowerShell 5.1 starts a UTF-8 file with a byte order mark, which would hide Markdown on the first line.
+  const text = Buffer.concat(chunks, bytes)
+    .toString("utf8")
+    .replace(/^\uFEFF/, "");
   if (Buffer.byteLength(JSON.stringify({ agent_reply: text })) > AGENT_REPLY_JSON_LIMIT_BYTES) {
     throw agentReplyTooLargeError(tooLargeHelp);
   }
