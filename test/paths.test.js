@@ -128,3 +128,14 @@ test("upstream's public session origin (#514) is not in this build", async () =>
     }
   }
 });
+
+// LAVISH-HARDENED: parts of #543 merge without a conflict (see "LAVISH_AXI_ALLOW_FRAMING never drops…"
+// in server.test.js).
+test("upstream's framing opt-out (#543) is not in this build", async () => {
+  for (const file of ["paths.js", "server.js"]) {
+    const source = await readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
+    for (const name of ["framingAllowedHosts", "framingAllowedForRequest", "LAVISH_AXI_ALLOW_FRAMING"]) {
+      assert.ok(!source.includes(name), `src/${file} carries #543's ${name}`);
+    }
+  }
+});

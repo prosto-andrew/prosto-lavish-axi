@@ -1,6 +1,6 @@
 # Hardened lavish-axi — setup
 
-This checkout is lavish-axi **0.1.100** with five capabilities removed **at source level**
+This checkout is lavish-axi **0.1.104** with five capabilities removed **at source level**
 (not merely switched off by an environment variable):
 
 | Removed                          | How                                                                                                                                                                          |
@@ -135,6 +135,9 @@ The 0.1.96 merge left out upstream's executable check before the Tailscale probe
 has no probe.
 The 0.1.100 merge left out `LAVISH_AXI_PUBLIC_URL` (#514), which allows one more hostname, and
 `LAVISH_AXI_DISCOVER_ALL_INTERFACES` (#515): this build looks for its server on loopback only.
+The 0.1.104 merge left out `LAVISH_AXI_ALLOW_FRAMING` (#543), which drops the review page's policy for
+the hosts it names. It also left out the Tailscale timeout handling (#535) and the artifact frame's
+own color scheme (#545): here the artifact follows the editor theme.
 The original 0.1.62 patch script (`harden_lavish.py`) is gone from the tree; it refused every
 other version, and git history keeps it.
 

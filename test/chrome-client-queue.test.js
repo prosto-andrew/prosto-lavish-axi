@@ -3673,6 +3673,43 @@ test("a stale queued layout prompt remains available for user re-decision", asyn
   assert.equal(chrome.warningRows()[0].children[1].children[2].children[1].textContent, "Queued for send");
 });
 
+// LAVISH-FORK: the hint tells the reviewer to remove the stale selection and queue the fixes again, so the
+// removal has to free the issue in the drawer at once.
+test("removing a stale layout selection frees its issue in the drawer", async () => {
+  const stale = {
+    prompt_id: "old",
+    tag: "layout-warnings",
+    prompt: "Fix this layout issue",
+    target: { type: "layout-warnings", artifact_revision: 1, warnings: [{ id: "w1" }] },
+  };
+  const conflict = {
+    status: "conflict",
+    rejected_prompt_ids: ["old"],
+    warning_ids: ["w1"],
+    warnings: [warningPayload()],
+  };
+  const chrome = await createChromeHarness({
+    storedQueue: [stale],
+    fetchImpl: async (url) =>
+      url.endsWith("/prompts")
+        ? { ok: false, status: 409, json: async () => conflict }
+        : { ok: true, json: async () => ({}) },
+  });
+  chrome.element("send").click();
+  chrome.sendSnapshot("");
+  await flushPromises();
+  const status = () => chrome.warningRows()[0].children[1].children[2].children[1].textContent;
+  assert.match(chrome.element("queuedLog").innerHTML, /Stale/);
+  assert.equal(status(), "Queued for send");
+
+  const [remove] = chrome.element("queuedLog").querySelectorAll(".queued-remove");
+  remove.click({ stopPropagation() {} });
+
+  assert.deepEqual(chrome.queued(), []);
+  assert.equal(status(), warningPayload().status_label);
+  assert.equal(chrome.warningRows()[0].children[0].disabled, false);
+});
+
 for (const action of ["send", "sendAndEnd"]) {
   test(`${action} preserves only the stale selection when a newer selection shares its warning id`, async () => {
     const selection = (id, revision) => ({

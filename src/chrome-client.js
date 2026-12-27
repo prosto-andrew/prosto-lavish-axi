@@ -2065,6 +2065,8 @@ function removeQueuedPrompt(index, event) {
 
 function afterQueuedPromptRemoved() {
   persistQueuedPrompts();
+  // The Layout issues drawer shows a queued selection as "Queued for send".
+  renderWarnings();
   if (!queued.length) {
     clearSendAcknowledgementWarning();
     if (sendFailureOwner?.kind !== "preparation") clearPersistentSendFailure();
