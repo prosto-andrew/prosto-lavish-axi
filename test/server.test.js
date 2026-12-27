@@ -1217,7 +1217,8 @@ test("artifact SDK verifies severe clipping from direct rendered text fragments"
   assert.match(js, /viewport-unreachable-content/);
   assert.match(js, /hasStandardVisuallyHiddenAncestor/);
   assert.match(js, /rootVerticalScrollLocked/);
-  assert.match(js, /hasReachableVerticalScrollerAncestor/);
+  // LAVISH-FORK: replaces upstream's hasReachableVerticalScrollerAncestor.
+  assert.match(js, /verticalScrollRoom/);
 });
 
 test("artifact SDK reports only near-total occlusion by an opaque sibling", () => {
