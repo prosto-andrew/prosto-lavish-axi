@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Controls a long page can reach</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+      }
+      button {
+        width: 160px;
+        height: 40px;
+      }
+      .space {
+        height: 1500px;
+      }
+      .sticky {
+        position: sticky;
+        top: 0;
+      }
+      .moved {
+        height: 200px;
+        transform: translateZ(0);
+      }
+      .moved button {
+        position: fixed;
+        top: 0;
+      }
+      .log {
+        height: 200px;
+        overflow: auto;
+      }
+      .log div {
+        height: 1500px;
+      }
+      .drawer,
+      .long,
+      .banner,
+      .sheet,
+      .handle {
+        position: fixed;
+        width: 200px;
+      }
+      .drawer {
+        top: 0;
+        left: 0;
+        height: 100vh;
+        transform: translateX(-100%);
+      }
+      .long {
+        top: 0;
+        right: 0;
+        height: calc(100vh + 200px);
+        transform: translateX(100%);
+      }
+      .long button {
+        position: absolute;
+        bottom: 0;
+      }
+      .banner {
+        top: 0;
+        left: 0;
+        transform: translateY(-100%);
+      }
+      .sheet {
+        bottom: 0;
+        left: 0;
+        transform: translateY(100%);
+      }
+      .handle {
+        right: 0;
+        bottom: 0;
+        height: 300px;
+        transform: translateY(calc(100% - 40px));
+      }
+      .handle button {
+        position: absolute;
+        bottom: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Release notes</h1>
+    <div class="space"></div>
+    <section>
+      <button class="sticky">Jump to the top</button>
+      <div class="space"></div>
+    </section>
+    <div class="moved"><button>Expand the card</button></div>
+    <div class="log">
+      <div></div>
+      <button>Load more lines</button>
+    </div>
+    <details>
+      <summary>Older notes</summary>
+      <div class="space"></div>
+      <button>Load older notes</button>
+    </details>
+    <nav class="drawer"><button>Open the settings</button></nav>
+    <div class="long"><button>Apply the filters</button></div>
+    <div class="handle"><button>Send the message</button></div>
+    <div class="banner"><button>Dismiss the banner</button></div>
+    <div class="sheet"><button>Confirm the order</button></div>
+  </body>
+</html>

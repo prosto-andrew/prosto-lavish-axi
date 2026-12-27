@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Controls inside their own scrollers</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+      }
+      button {
+        width: 160px;
+        height: 40px;
+      }
+      .shell {
+        height: 100vh;
+        overflow: auto;
+      }
+      .dialog {
+        position: fixed;
+        inset: 0 0 0 auto;
+        width: 170px;
+        overflow: auto;
+      }
+      .space {
+        height: 2000px;
+      }
+      .overlay {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+        pointer-events: none;
+      }
+      .sheet {
+        position: absolute;
+        bottom: 0;
+        transform: translateY(100%);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <h1>Orders</h1>
+      <div class="space"></div>
+      <button>Load more orders</button>
+    </main>
+    <div class="dialog">
+      <div class="space"></div>
+      <button>Save the order</button>
+    </div>
+    <div class="overlay">
+      <div class="sheet">
+        <h2>Order 42</h2>
+        <button>Confirm the order</button>
+      </div>
+    </div>
+  </body>
+</html>

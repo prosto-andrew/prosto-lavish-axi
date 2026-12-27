@@ -1444,6 +1444,8 @@ export function createArtifactSdk(
 
   function isVisibleForLayoutAudit(el, rect = el.getBoundingClientRect()) {
     if (!el || isLavishUi(el) || rect.width <= 0 || rect.height <= 0) return false;
+    // LAVISH-FORK: the content of a closed <details> is not rendered, yet it has rects.
+    if (el.checkVisibility?.() === false) return false;
     let node = el;
     while (node && node.nodeType === 1) {
       const style = getComputedStyle(node);
@@ -1467,8 +1469,9 @@ export function createArtifactSdk(
     return overflowX === "auto" || overflowX === "scroll";
   }
 
+  // LAVISH-FORK: the body counts too: once the root sets an overflow, it scrolls its own content.
   function isIntentionalVerticalScroller(el) {
-    if (!el || el === document.body || el === document.documentElement) return false;
+    if (!el || el === document.documentElement) return false;
     const overflowY = getComputedStyle(el).overflowY;
     return overflowY === "auto" || overflowY === "scroll";
   }
@@ -1482,14 +1485,114 @@ export function createArtifactSdk(
     return false;
   }
 
-  function hasReachableVerticalScrollerAncestor(el) {
-    let node = el?.parentElement;
-    while (node && node !== document.body && node !== document.documentElement) {
-      if (isIntentionalVerticalScroller(node)) {
-        const rect = node.getBoundingClientRect();
-        if (rect.bottom > 0 && rect.top < (window.innerHeight || 0)) return true;
+  // LAVISH-FORK: a fixed box stays put in the window unless an ancestor (a transformed one, say) is its
+  // containing block. offsetParent is null exactly when none is, in Chrome and Firefox alike.
+  function isPinnedToWindow(el, style = getComputedStyle(el)) {
+    return style.position === "fixed" && !el.offsetParent;
+  }
+
+  // LAVISH-FORK: rects show transforms, scroll and offset sizes do not. Those are also whole numbers, so
+  // a difference below a pixel is rounding, not a scale.
+  function verticalScaleOf(el) {
+    const { height } = el.getBoundingClientRect();
+    return el.offsetHeight && Math.abs(height - el.offsetHeight) >= 1 ? height / el.offsetHeight : 1;
+  }
+
+  // LAVISH-FORK: how far scrolling can move `el` up and down in the window: the room left in every
+  // scroller around it, plus the page's own unless a box pinned to the window holds `el`. A scroller
+  // that cannot be brought into the window itself adds nothing. Upstream asks only whether `el` itself
+  // is fixed or sticky, which misses a control in a fixed panel and blames one that its own scroller
+  // can bring into view.
+  function verticalScrollRoom(el) {
+    if (isPinnedToWindow(el)) return { up: 0, down: 0 };
+    const viewHeight = window.innerHeight || 0;
+    const holder = el.parentElement;
+    if (!holder || holder === document.documentElement) {
+      if (rootVerticalScrollLocked()) return { up: 0, down: 0 };
+      const scrollY = Number(window.scrollY || window.pageYOffset || 0);
+      return { up: Math.max(0, document.documentElement.scrollHeight - viewHeight - scrollY), down: scrollY };
+    }
+    const room = verticalScrollRoom(holder);
+    if (!isIntentionalVerticalScroller(holder)) return room;
+    const rect = holder.getBoundingClientRect();
+    if (rect.bottom <= -room.down || rect.top >= viewHeight + room.up) return room;
+    const scale = verticalScaleOf(holder);
+    const passed = Math.abs(holder.scrollTop) * scale;
+    const left = Math.max(0, holder.scrollHeight - holder.clientHeight) * scale - passed;
+    // A column-reverse scroller starts at its end, and its scrollTop runs from 0 down.
+    const style = getComputedStyle(holder);
+    const fromEnd = /flex$/.test(style.display) && style.flexDirection === "column-reverse";
+    return { up: room.up + (fromEnd ? passed : left), down: room.down + (fromEnd ? left : passed) };
+  }
+
+  // LAVISH-FORK: which edges of `frame` a rect sticks out over, and whether the two share any area. A
+  // pixel is forgiven, since a parked panel can land a fraction inside.
+  function edgesPast(rect, frame) {
+    return ["left", "top", "right", "bottom"].filter((edge) =>
+      edge === "left" || edge === "top" ? rect[edge] < frame[edge] - 1 : rect[edge] > frame[edge] + 1,
+    );
+  }
+
+  function rectsMeet(a, b) {
+    return a.right > b.left + 1 && a.left < b.right - 1 && a.bottom > b.top + 1 && a.top < b.bottom - 1;
+  }
+
+  // LAVISH-FORK: where layout put a box in the window, before a transform or translate of its own.
+  function laidOutRect(el) {
+    const holder = el.offsetParent;
+    const from = holder?.getBoundingClientRect() || { left: 0, top: 0 };
+    const scale = holder ? verticalScaleOf(holder) : 1;
+    const left = from.left + (el.offsetLeft + (holder ? holder.clientLeft - holder.scrollLeft : 0)) * scale;
+    const top = from.top + (el.offsetTop + (holder ? holder.clientTop - holder.scrollTop : 0)) * scale;
+    return { left, top, right: left + el.offsetWidth * scale, bottom: top + el.offsetHeight * scale };
+  }
+
+  // LAVISH-FORK: a closed drawer, sheet, or banner waits beside the window with its controls in it.
+  // Layout alone cannot tell one from a misplaced block, and the audit reports only what is certain, so
+  // `el` is left out when it sticks out of the window and a box pinned to the window
+  // - lies wholly outside the window itself, or
+  // - holds a panel that lies wholly outside every box around it that shows, and is there because it is
+  //   moved, absolute, or fixed, or
+  // - is, or holds, a panel moved out over an edge that `el` is past, like a sheet that shows only its
+  //   handle. A panel that layout already put past that edge is cut, not closed, and one that sticks
+  //   out over the opposite edge too is only too big.
+  // A box is not taken for closed while something inside it, around `el`, shows in the window: the
+  // track of a slider lies outside, its current slide does not.
+  function isInClosedPanel(el) {
+    // What a fixed box is laid out in: the window without its scrollbars.
+    const root = document.compatMode === "BackCompat" ? document.body : document.documentElement;
+    const view = {
+      left: 0,
+      top: 0,
+      right: root.clientWidth || window.innerWidth || 0,
+      bottom: root.clientHeight || window.innerHeight || 0,
+    };
+    const own = el.getBoundingClientRect();
+    const ownEdges = edgesPast(own, view);
+    if (ownEdges.length === 0) return false;
+    const opposite = { left: "right", right: "left", top: "bottom", bottom: "top" };
+    let shows = rectsMeet(own, view);
+    let collapsed = false;
+    let parked = [];
+    for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+      const { position } = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      const laid = laidOutRect(node);
+      const pinned = isPinnedToWindow(node);
+      if (rectsMeet(rect, view)) {
+        const edges = edgesPast(rect, view);
+        // A fixed sheet can also be laid out wholly outside and moved in until its handle shows.
+        const laidEdges = pinned && !rectsMeet(laid, view) ? [] : edgesPast(laid, view);
+        collapsed ||= ownEdges.some(
+          (edge) => edges.includes(edge) && !laidEdges.includes(edge) && !edges.includes(opposite[edge]),
+        );
+        parked = parked.filter((panel) => !rectsMeet(panel, rect));
+        shows = true;
+      } else if (!shows && rect.width > 0 && rect.height > 0) {
+        const moved = Math.abs(rect.left - laid.left) > 1 || Math.abs(rect.top - laid.top) > 1;
+        if (moved || position === "absolute" || position === "fixed") parked.push(rect);
       }
-      node = node.parentElement;
+      if (pinned) return collapsed || parked.length > 0;
     }
     return false;
   }
@@ -1578,9 +1681,10 @@ export function createArtifactSdk(
     return false;
   }
 
+  // LAVISH-FORK: the boxes around one that is pinned to the window do not clip it, so the walk ends there.
   function clippingBoundariesFor(el) {
     const boundaries = [];
-    let node = el?.parentElement;
+    let node = el && !isPinnedToWindow(el) ? el.parentElement : null;
     while (node && node !== document.body && node !== document.documentElement) {
       const style = getComputedStyle(node);
       const axes = [];
@@ -1589,6 +1693,7 @@ export function createArtifactSdk(
       if (axes.length > 0 && !hasVisualMask(style) && !isRoundedOverflowMask(style)) {
         boundaries.push({ el: node, box: paddingBoxRect(node), axes });
       }
+      if (isPinnedToWindow(node, style)) break;
       node = node.parentElement;
     }
     return boundaries;
@@ -1614,7 +1719,12 @@ export function createArtifactSdk(
   }
 
   function isExcludedLayoutAuditElement(el) {
-    return isDiagramLayoutElement(el) || hasVisualMaskAncestor(el) || hasStandardVisuallyHiddenAncestor(el);
+    return (
+      isDiagramLayoutElement(el) ||
+      hasVisualMaskAncestor(el) ||
+      hasStandardVisuallyHiddenAncestor(el) ||
+      isInClosedPanel(el)
+    );
   }
 
   function collectLayoutAuditElements() {
@@ -1782,27 +1892,16 @@ export function createArtifactSdk(
       });
     }
 
-    const style = getComputedStyle(el);
-    const fixedToViewport = style.position === "fixed" || style.position === "sticky";
-    const lockedToViewport = rootVerticalScrollLocked() && !hasReachableVerticalScrollerAncestor(el);
-    const scrollY = Number(window.scrollY || window.pageYOffset || 0);
-    const verticalRect =
-      fixedToViewport || lockedToViewport
-        ? rect
-        : {
-            top: rect.top + scrollY,
-            bottom: rect.bottom + scrollY,
-            height: rect.height,
-          };
-    const verticalBoundary =
-      fixedToViewport || lockedToViewport
-        ? { top: 0, bottom: window.innerHeight || 0 }
-        : { top: 0, bottom: document.documentElement.scrollHeight };
-    const vertical = classifyMaterialRectEscape({
-      rect: verticalRect,
-      boundary: verticalBoundary,
-      axes: ["vertical"],
-    });
+    const room = verticalScrollRoom(el);
+    // LAVISH-FORK: a control already cut off vertically by its container is one defect, not two.
+    const vertical =
+      clipped?.escape.axis === "vertical"
+        ? null
+        : classifyMaterialRectEscape({
+            rect,
+            boundary: { top: -room.down, bottom: (window.innerHeight || 0) + room.up },
+            axes: ["vertical"],
+          });
     if (vertical) {
       pushLayoutFinding(findings, seen, {
         selector: selector(el),

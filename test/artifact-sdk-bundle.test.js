@@ -39,6 +39,9 @@ function createElement(tag) {
     getAttribute(name) {
       return attributes.has(name) ? attributes.get(name) : null;
     },
+    hasAttribute(name) {
+      return attributes.has(name);
+    },
     matches(selectorList) {
       return String(selectorList)
         .split(",")
@@ -162,6 +165,7 @@ function bootSdk({
   htmlAnnotate = null,
   platform = "Linux",
   structuralQueries = false,
+  computedStyle = (_element) => ({}),
 } = {}) {
   const posted = [];
   const documentListeners = [];
@@ -205,7 +209,7 @@ function bootSdk({
       },
       revokeObjectURL() {},
     }),
-    getComputedStyle: () => ({}),
+    getComputedStyle: computedStyle,
     URLSearchParams,
     setTimeout: scheduleTimer,
     clearTimeout: cancelTimer,
@@ -253,6 +257,7 @@ function bootSdk({
 
   return {
     document: sandbox.document,
+    window: sandbox.window,
     Element: sandbox.Element,
     posted,
     body,
@@ -532,6 +537,634 @@ test("a layout diagnostic still publishes when the frame gets no animation frame
   const diagnostics = sdk.posted.filter((message) => message.type === "lavish:layoutDiagnostics");
   assert.equal(diagnostics.length, 1);
   assert.equal(diagnostics[0].complete, true);
+});
+
+// Runs the layout audit over one control in a 1280x800 window. `chain` lists the boxes around the
+// control from the outside in, the control last; each box is `{ css, top, height, ... }` in window
+// coordinates, as getBoundingClientRect() would give them for the current scroll positions.
+// `laid` is where layout put the box before a transform moved it. `contained: true` marks a fixed box
+// whose containing block is its parent rather than the window, and `skipped: true` a control the browser
+// does not render, though it still has a rect.
+async function auditControl({
+  pageHeight = 3000,
+  scrollY = 0,
+  scrollbar = 0,
+  quirks = false,
+  rootCss = {},
+  bodyCss = {},
+  bodyScroll = {},
+  chain,
+}) {
+  const styles = new Map();
+  const sdk = bootSdk({
+    runAnimationFrames: true,
+    structuralQueries: true,
+    computedStyle: (element) => styles.get(element) || {},
+  });
+  const { documentElement, body } = sdk.document;
+  sdk.window.scrollY = scrollY;
+  Object.assign(documentElement, {
+    scrollHeight: pageHeight,
+    scrollWidth: 1280,
+    clientHeight: 800,
+    clientWidth: 1280 - scrollbar,
+  });
+  // In quirks mode the window's size is the body's clientWidth and clientHeight, not the root's.
+  if (quirks) {
+    sdk.document.compatMode = "BackCompat";
+    Object.assign(documentElement, { clientHeight: pageHeight });
+    bodyScroll = { clientHeight: 800, clientWidth: 1280 };
+  }
+  styles.set(documentElement, { overflowY: "visible", ...rootCss });
+  styles.set(body, { overflowY: "visible", ...bodyCss });
+  Object.assign(body, { scrollTop: 0, scrollHeight: pageHeight, clientHeight: pageHeight }, bodyScroll);
+  body.offsetHeight = body.clientHeight;
+  body.getBoundingClientRect = () => ({
+    left: 0,
+    top: -scrollY,
+    right: 1280,
+    bottom: body.clientHeight - scrollY,
+    width: 1280,
+    height: body.clientHeight,
+  });
+  const elements = [];
+  let parent = body;
+  chain.forEach((box, index) => {
+    const { css = {}, top, height, left = 0, width = 200, laid = {}, ...rest } = box;
+    const { contained = false, skipped = false, text = "", ...scroll } = rest;
+    const element = sdk.asElement(createElement(index === chain.length - 1 ? "button" : "div"));
+    styles.set(element, css);
+    const rect = { left, top, width, height, right: left + width, bottom: top + height };
+    Object.assign(element, { scrollTop: 0, scrollLeft: 0, scrollHeight: height, clientHeight: height });
+    Object.assign(element, { offsetHeight: height, offsetWidth: width, clientTop: 0, clientLeft: 0 }, scroll);
+    element.getBoundingClientRect = () => rect;
+    element.checkVisibility = () => !skipped;
+    element.contains = (other) => elements.indexOf(other) >= elements.indexOf(element);
+    element.offsetParent = css.position === "fixed" && !contained ? null : parent;
+    const from = element.offsetParent?.getBoundingClientRect() || { left: 0, top: 0 };
+    element.offsetTop = scroll.offsetTop ?? (laid.top ?? top) - from.top + (element.offsetParent?.scrollTop || 0);
+    element.offsetLeft = (laid.left ?? left) - from.left;
+    if (text) {
+      element.textContent = text;
+      element.childNodes = [{ nodeType: 3, textContent: text, rects: [rect] }];
+    }
+    appendTo(parent, element);
+    elements.push(element);
+    parent = element;
+  });
+  body.querySelectorAll = () => elements;
+  sdk.document.elementFromPoint = () => null;
+  sdk.document.createRange = () => {
+    let rects = [];
+    return { selectNodeContents: (node) => (rects = node.rects), getClientRects: () => rects };
+  };
+
+  await sdk.runAllTimers();
+  const report = sdk.posted.filter((message) => message.type === "lavish:layoutDiagnostics").at(-1);
+  assert.equal(report?.complete, true, "the audit completed");
+  // A copy: an array made inside the VM never deep-equals one made here.
+  return [...report.findings].map(({ kind, axis, overflowPx }) => `${kind} ${axis} ${overflowPx}`);
+}
+
+const fixed = { position: "fixed" };
+const scrolls = { overflowY: "auto" };
+const button = { height: 40 };
+
+// LAVISH-FORK: what a control scrolls with is decided by the boxes around it, not by its own
+// `position` alone (upstream reads only that).
+for (const { label, overflowPx, ...page } of [
+  {
+    label: "a fixed button below the window",
+    chain: [{ ...button, css: fixed, top: 812 }],
+    overflowPx: 52,
+  },
+  {
+    label: "a button in a fixed panel cut by the window's edge",
+    chain: [
+      { css: fixed, top: 100, height: 900 },
+      { ...button, top: 950 },
+    ],
+    overflowPx: 190,
+  },
+  {
+    label: "the same panel with the page scrolled to its end",
+    scrollY: 2200,
+    chain: [
+      { css: fixed, top: 100, height: 900 },
+      { ...button, top: 950 },
+    ],
+    overflowPx: 190,
+  },
+  {
+    label: "a button in the footer of a fixed panel, the whole footer below the window",
+    chain: [
+      { css: fixed, top: 100, height: 900 },
+      { css: { position: "absolute" }, top: 940, height: 60 },
+      { ...button, top: 950 },
+    ],
+    overflowPx: 190,
+  },
+  {
+    label: "a button at the end of a fixed scroller whose own end is below the window",
+    chain: [
+      { css: { ...fixed, ...scrolls }, top: 500, height: 800, scrollHeight: 1000 },
+      { ...button, top: 1460 },
+    ],
+    overflowPx: 500,
+  },
+  {
+    label: "the same button with that scroller scrolled to its end",
+    chain: [
+      { css: { ...fixed, ...scrolls }, top: 500, height: 800, scrollHeight: 1000, scrollTop: 200 },
+      { ...button, top: 1260 },
+    ],
+    overflowPx: 500,
+  },
+  {
+    label: "a control cut off in a fixed panel even when its own text scrolls",
+    chain: [
+      { css: fixed, top: 100, height: 900 },
+      { ...button, css: scrolls, top: 950, scrollHeight: 600 },
+    ],
+    overflowPx: 190,
+  },
+  {
+    label: "a button in a scroller below the window on a page that cannot scroll",
+    rootCss: { overflowY: "hidden" },
+    chain: [
+      { css: scrolls, top: 850, height: 300, scrollHeight: 1500 },
+      { ...button, top: 900 },
+    ],
+    overflowPx: 140,
+  },
+  {
+    label: "a button in a scroller below the window in a fixed panel",
+    chain: [
+      { css: fixed, top: 100, height: 1000 },
+      { css: scrolls, top: 850, height: 200, scrollHeight: 950 },
+      { ...button, top: 860 },
+    ],
+    overflowPx: 100,
+  },
+  {
+    label: "a button at the cut end of a dialog in a fixed wrapper with no size",
+    chain: [
+      { css: fixed, top: 0, height: 0, width: 0 },
+      { css: { position: "absolute" }, top: 100, height: 800 },
+      { ...button, top: 850 },
+    ],
+    overflowPx: 90,
+  },
+  {
+    label: "a button at the end of a centred dialog taller than the window",
+    chain: [
+      { css: fixed, top: -100, height: 1000, left: 540, laid: { top: 400, left: 640 } },
+      { ...button, top: 850, left: 540 },
+    ],
+    overflowPx: 90,
+  },
+  {
+    label: "a button at the start of a centred dialog taller than the window",
+    chain: [
+      { css: fixed, top: -100, height: 1000, left: 540, laid: { top: 400, left: 640 } },
+      { ...button, top: -90, left: 540 },
+    ],
+    overflowPx: 90,
+  },
+  {
+    label: "a button in content too long for a fixed overlay that does not scroll",
+    chain: [
+      { css: fixed, top: 0, height: 800, width: 1280, scrollHeight: 1600 },
+      { top: 1500, height: 100 },
+      { ...button, top: 1500 },
+    ],
+    overflowPx: 740,
+  },
+  {
+    label: "a button below the window in a fixed wrapper with no size",
+    chain: [
+      { css: fixed, top: 0, height: 0, width: 0 },
+      { ...button, top: 850 },
+    ],
+    overflowPx: 90,
+  },
+  {
+    label: "a button in a cut fixed panel that a transform only centres",
+    chain: [
+      {
+        css: { ...fixed, transform: "matrix(1, 0, 0, 1, -100, 0)" },
+        top: 300,
+        height: 600,
+        left: 540,
+        laid: { left: 640 },
+      },
+      { ...button, top: 850, left: 540 },
+    ],
+    overflowPx: 90,
+  },
+  {
+    label: "a button in a box inside a cut fixed panel",
+    chain: [
+      { css: fixed, top: 200, height: 700 },
+      { css: { position: "absolute" }, top: 300, height: 600 },
+      { ...button, top: 850 },
+    ],
+    overflowPx: 90,
+  },
+  {
+    label: "a button in a cut box in a fixed stage scaled up by half",
+    chain: [
+      { css: fixed, top: 0, height: 600, offsetHeight: 400 },
+      { css: { position: "absolute" }, top: 150, height: 750, offsetHeight: 500, offsetTop: 100 },
+      { top: 840, height: 60 },
+    ],
+    overflowPx: 100,
+  },
+  {
+    label: "a button on a card nudged up to the edge inside a cut fixed panel",
+    chain: [
+      { css: fixed, top: 100, height: 900 },
+      { top: 798, height: 200, laid: { top: 800 } },
+      { ...button, top: 950 },
+    ],
+    overflowPx: 190,
+  },
+  {
+    label: "a button in the footer of a dialog too long for its fixed overlay",
+    chain: [
+      { css: fixed, top: 0, height: 800, width: 1280 },
+      { css: { position: "relative" }, top: 0, height: 1000 },
+      { css: { position: "absolute" }, top: 940, height: 60 },
+      { ...button, top: 950 },
+    ],
+    overflowPx: 190,
+  },
+  {
+    label: "a fixed button below the window once, whatever clips the boxes around it",
+    chain: [
+      { css: { overflowX: "hidden", overflowY: "hidden" }, top: 0, height: 800, width: 1280 },
+      { ...button, css: fixed, top: 812 },
+    ],
+    overflowPx: 52,
+  },
+  {
+    label: "a button in a cut fixed panel once, whatever clips the boxes around the panel",
+    chain: [
+      { css: { overflowX: "hidden", overflowY: "hidden" }, top: 0, height: 800, width: 1280 },
+      { css: fixed, top: 300, height: 600 },
+      { ...button, top: 850 },
+    ],
+    overflowPx: 90,
+  },
+  {
+    // No real page gives this: its scrollHeight would grow. It pins the sum for the page itself.
+    label: "a button past the end of a page scrolled all the way down",
+    scrollY: 2200,
+    chain: [{ ...button, top: 860 }],
+    overflowPx: 100,
+  },
+  {
+    label: "a fixed button declared inside a scroller, which does not scroll it",
+    chain: [
+      { css: scrolls, top: 0, height: 800, scrollHeight: 2000 },
+      { ...button, css: fixed, top: 812 },
+    ],
+    overflowPx: 52,
+  },
+  {
+    label: "a button below the window on a page that cannot scroll",
+    rootCss: { overflowY: "hidden" },
+    chain: [{ ...button, top: 900 }],
+    overflowPx: 140,
+  },
+]) {
+  test(`the layout audit reports ${label}`, async () => {
+    assert.deepEqual(await auditControl(page), [`viewport-unreachable-control vertical ${overflowPx}`]);
+  });
+}
+
+for (const { label, ...page } of [
+  {
+    label: "a button far down a scrolling page",
+    chain: [{ ...button, top: 2900 }],
+  },
+  {
+    label: "a button left above the window by scrolling the page",
+    scrollY: 2200,
+    chain: [{ ...button, top: -1500 }],
+  },
+  {
+    label: "a button far down a scroller that fills a short page",
+    pageHeight: 800,
+    chain: [
+      { css: scrolls, top: 0, height: 800, scrollHeight: 2040 },
+      { ...button, top: 2000 },
+    ],
+  },
+  {
+    label: "a button scrolled out above the top of such a scroller",
+    pageHeight: 800,
+    chain: [
+      { css: scrolls, top: 0, height: 800, scrollHeight: 2040, scrollTop: 900 },
+      { ...button, top: -850 },
+    ],
+  },
+  {
+    label: "a button at the end of a scroller near the end of a long page",
+    chain: [
+      { css: scrolls, top: 2500, height: 400, scrollHeight: 2000 },
+      { ...button, top: 4400 },
+    ],
+  },
+  {
+    label: "a button at the end of a scroller left above the window by scrolling the page",
+    scrollY: 2200,
+    chain: [
+      { css: scrolls, top: -1500, height: 400, scrollHeight: 3000 },
+      { ...button, top: 1400 },
+    ],
+  },
+  {
+    label: "a button scrolled out above the top of such a scroller further up the page",
+    scrollY: 2200,
+    chain: [
+      { css: scrolls, top: -1500, height: 400, scrollHeight: 3000, scrollTop: 900 },
+      { ...button, top: -2300 },
+    ],
+  },
+  {
+    label: "a button up in a chat log that starts at its end",
+    pageHeight: 800,
+    chain: [
+      {
+        css: { ...scrolls, display: "flex", flexDirection: "column-reverse" },
+        top: 0,
+        height: 800,
+        scrollHeight: 2040,
+      },
+      { ...button, top: -1200 },
+    ],
+  },
+  {
+    label: "a button at the end of such a log after scrolling up",
+    pageHeight: 800,
+    chain: [
+      {
+        css: { ...scrolls, display: "flex", flexDirection: "column-reverse" },
+        top: 0,
+        height: 800,
+        scrollHeight: 2040,
+        scrollTop: -900,
+      },
+      { ...button, top: 1600 },
+    ],
+  },
+  {
+    label: "a button far down a block scroller with a column-reverse it does not use",
+    chain: [
+      {
+        css: { ...fixed, ...scrolls, display: "block", flexDirection: "column-reverse" },
+        top: 0,
+        height: 800,
+        scrollHeight: 2040,
+      },
+      { ...button, top: 2000 },
+    ],
+  },
+  {
+    label: "a button far down a scroller in a fixed stage scaled up by half",
+    chain: [
+      { css: fixed, top: 0, height: 675, offsetHeight: 450 },
+      { css: scrolls, top: 0, height: 675, offsetHeight: 450, clientHeight: 450, scrollHeight: 1540 },
+      { top: 2250, height: 60 },
+    ],
+  },
+  {
+    label: "a button at the end of a long log whose height is not a whole number",
+    chain: [
+      {
+        css: { ...fixed, ...scrolls },
+        top: 599.5,
+        height: 200.5,
+        offsetHeight: 201,
+        clientHeight: 201,
+        scrollHeight: 5000,
+      },
+      { ...button, top: 5559.5 },
+    ],
+  },
+  {
+    label: "a button in a closed details group of a fixed sidebar",
+    chain: [
+      { css: { ...fixed, ...scrolls }, top: 0, height: 800 },
+      { ...button, top: 980, skipped: true },
+    ],
+  },
+  {
+    label: "a button far down a body that scrolls instead of the page",
+    pageHeight: 800,
+    rootCss: { overflowY: "hidden" },
+    bodyCss: scrolls,
+    bodyScroll: { scrollHeight: 2040, clientHeight: 800 },
+    chain: [{ ...button, top: 2000 }],
+  },
+  {
+    label: "a button far down a fixed window with its own scroll",
+    pageHeight: 800,
+    chain: [
+      { css: { ...fixed, ...scrolls }, top: 0, height: 800, scrollHeight: 2040 },
+      { ...button, top: 2000 },
+    ],
+  },
+  {
+    label: "a sticky button further down the page",
+    chain: [{ ...button, css: { position: "sticky" }, top: 1500 }],
+  },
+  {
+    label: "a fixed button held by a transformed block further down the page",
+    chain: [
+      { top: 1500, height: 600 },
+      { ...button, css: fixed, contained: true, top: 1500 },
+    ],
+  },
+  {
+    label: "a fixed block that is wholly below the window, like a closed bottom sheet",
+    pageHeight: 800,
+    chain: [
+      { css: fixed, top: 800, height: 300 },
+      { ...button, top: 900 },
+    ],
+  },
+  {
+    label: "a fixed block that is wholly above the window, like a hidden banner",
+    chain: [
+      { css: fixed, top: -60, height: 60 },
+      { ...button, top: -50 },
+    ],
+  },
+  {
+    label: "the button and text of a fixed block wholly left of the window, like a closed drawer",
+    chain: [
+      { css: fixed, top: 0, height: 800, left: -300, width: 300 },
+      { ...button, top: 20, left: -280, text: "Open the settings" },
+    ],
+  },
+  {
+    label: "a long fixed block wholly right of the window",
+    chain: [
+      { css: fixed, top: 0, height: 1200, left: 1280, width: 300 },
+      { ...button, top: 1100, left: 1300 },
+    ],
+  },
+  {
+    label: "a long drawer placed right of the window, under its scrollbar",
+    scrollbar: 15,
+    chain: [
+      { css: fixed, top: 0, height: 1100, left: 1265, width: 300 },
+      { ...button, top: 1000, left: 1275 },
+    ],
+  },
+  {
+    label: "a fixed sheet moved down until only its handle shows",
+    chain: [
+      { css: fixed, top: 740, height: 400, laid: { top: 400 } },
+      { ...button, top: 1040 },
+    ],
+  },
+  {
+    label: "a fixed sheet laid out below the window and moved up until its handle shows",
+    chain: [
+      { css: fixed, top: 740, height: 400, laid: { top: 800 } },
+      { ...button, top: 1040 },
+    ],
+  },
+  {
+    label: "a sheet longer than the window with only its handle showing",
+    chain: [
+      { css: fixed, top: 740, height: 900, laid: { top: -100 } },
+      { ...button, top: 1540 },
+    ],
+  },
+  {
+    label: "a closed bottom sheet on a page in quirks mode",
+    quirks: true,
+    chain: [
+      { css: fixed, top: 800, height: 300 },
+      { ...button, top: 900 },
+    ],
+  },
+  {
+    label: "such a sheet inside a fixed overlay",
+    chain: [
+      { css: fixed, top: 0, height: 800, width: 1280 },
+      { css: { position: "absolute" }, top: 740, height: 400, laid: { top: 400 } },
+      { ...button, top: 1040 },
+    ],
+  },
+  {
+    label: "such a sheet inside a fixed overlay that has been scrolled",
+    chain: [
+      { css: { ...fixed, ...scrolls }, top: 0, height: 800, width: 1280, scrollHeight: 1000, scrollTop: 200 },
+      { css: { position: "absolute" }, top: 740, height: 400, laid: { top: 400 } },
+      { ...button, top: 1040 },
+    ],
+  },
+  {
+    label: "a long drawer moved right out of its fixed overlay",
+    chain: [
+      { css: fixed, top: 0, height: 800, width: 1280 },
+      { top: 0, height: 1100, left: 1280, width: 300, laid: { left: 980 } },
+      { ...button, top: 1000, left: 1290 },
+    ],
+  },
+  {
+    label: "a sheet placed wholly below its fixed overlay",
+    chain: [
+      { css: fixed, top: 0, height: 800, width: 1280 },
+      { css: { position: "absolute" }, top: 800, height: 300 },
+      { ...button, top: 900 },
+    ],
+  },
+  {
+    label: "a panel moved wholly out of a fixed overlay that covers the window",
+    pageHeight: 800,
+    chain: [
+      { css: fixed, top: 0, height: 800, width: 1280 },
+      { top: 800, height: 300, laid: { top: 500 } },
+      { ...button, top: 900 },
+    ],
+  },
+]) {
+  test(`the layout audit accepts ${label}`, async () => {
+    assert.deepEqual(await auditControl(page), []);
+  });
+}
+
+test("the layout audit accepts a panel moved out of a fixed overlay that hides its overflow", async () => {
+  const findings = await auditControl({
+    chain: [
+      { css: { ...fixed, overflowX: "hidden", overflowY: "hidden" }, top: 0, height: 800, width: 1280 },
+      { top: 800, height: 300, laid: { top: 500 } },
+      { ...button, top: 900, text: "Confirm the order" },
+    ],
+  });
+  assert.deepEqual(findings, []);
+});
+
+// The track of a slider is as wide as one slide and moved left by the slides before the current one.
+for (const { label, moved } of [
+  { label: "wholly", moved: 1280 },
+  { label: "half", moved: 640 },
+]) {
+  test(`the layout audit reports a cut button once on a slide whose track is moved ${label} out of the window`, async () => {
+    const findings = await auditControl({
+      chain: [
+        { css: { ...fixed, overflowX: "hidden", overflowY: "hidden" }, top: 0, height: 800, width: 1280 },
+        { top: 0, height: 800, left: -moved, width: 1280, laid: { left: 0 } },
+        { top: 0, height: 800, width: 640 },
+        { ...button, top: 810 },
+      ],
+    });
+    assert.deepEqual(findings, ["clipped-control vertical 50"]);
+  });
+}
+
+test("the layout audit reports the left button and its text in a centred dialog wider than the window", async () => {
+  const findings = await auditControl({
+    chain: [
+      { css: fixed, top: 100, height: 400, left: -100, width: 1480, laid: { left: 640 } },
+      { ...button, top: 120, left: -90, text: "Close the dialog" },
+    ],
+  });
+  assert.deepEqual(findings, [
+    "viewport-unreachable-control horizontal 90",
+    "viewport-unreachable-content horizontal 90",
+  ]);
+});
+
+test("the layout audit still reports a visible button cut off by a fixed panel that was moved into place", async () => {
+  const findings = await auditControl({
+    chain: [
+      {
+        css: { ...fixed, overflowX: "hidden", overflowY: "hidden" },
+        top: -50,
+        height: 250,
+        laid: { top: 50 },
+      },
+      { ...button, top: 190 },
+    ],
+  });
+  assert.deepEqual(findings, ["clipped-control vertical 30"]);
+});
+
+test("the layout audit still reports a button moved out of the window with no fixed box around it", async () => {
+  const findings = await auditControl({
+    chain: [
+      { top: 0, height: 800, left: -300, width: 300, laid: { left: 0 } },
+      { ...button, top: 20, left: -280 },
+    ],
+  });
+  assert.deepEqual(findings, ["viewport-unreachable-control horizontal 280"]);
 });
 
 test("the served SDK echoes the snapshot request id", () => {

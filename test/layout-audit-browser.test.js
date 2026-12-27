@@ -130,6 +130,14 @@ test(
       await audit("control-broken-reachability", "1440x1000x1", 3200, 3);
       await audit("control-broken-reachability", "390x844x1,mobile,touch", 3200, 3);
 
+      // LAVISH-FORK: what a control scrolls with is read from the boxes around it.
+      await audit("control-broken-fixed-panel", "1440x1000x1", 3200, 1);
+      await audit("control-broken-fixed-panel", "390x844x1,mobile,touch", 3200, 1);
+      await audit("control-reachable-page-clean", "1440x1000x1", 3200, 0);
+      await audit("control-reachable-page-clean", "390x844x1,mobile,touch", 3200, 0);
+      await audit("control-reachable-shell-clean", "1440x1000x1", 3200, 0);
+      await audit("control-reachable-shell-clean", "390x844x1,mobile,touch", 3200, 0);
+
       await audit("calibration-small-overflow", "390x844x1,mobile,touch", 3200, 0);
 
       // A slow page whose audit outruns the gate hold still reveals: a delayed audit is
