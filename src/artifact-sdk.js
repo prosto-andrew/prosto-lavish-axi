@@ -485,6 +485,10 @@ export function createArtifactSdk(
   // The element each note was queued from, by its selector. A selector is unique only for the
   // page it was made on, so while that element is still in the page, identity decides the match.
   const queuedAnchorElements = new Map();
+  // LAVISH-FORK: the tag and text each queued note's element had, by selector: as the chrome names them
+  // for the notes it holds now, and the text alone for the note each remembered element was queued with.
+  let queuedAnchorTexts = new Map();
+  const rememberedAnchorTexts = new Map();
   let shadow = null;
   let counter = 0;
   const ids = new WeakMap();
@@ -834,6 +838,7 @@ export function createArtifactSdk(
   function rememberQueuedAnchor(note, el) {
     if (note.target?.type === "text-range") return;
     if (note.selector && el && typeof WeakRef === "function") queuedAnchorElements.set(note.selector, new WeakRef(el));
+    rememberedAnchorTexts.set(note.selector, note.text);
   }
 
   // Which queued note a click reopens, given the clicked element's `context()`. The clicked
@@ -857,20 +862,42 @@ export function createArtifactSdk(
   function queuedAnchorOf(el, freshSelector) {
     for (const candidate of [...queuedAnchorSelectors].reverse()) {
       const ref = queuedAnchorElements.get(candidate);
-      if (ref) {
+      if (ref && !rememberedNoteGone(candidate)) {
         // A removed element is never the one clicked, so its note matches nothing until a reload.
         if (ref.deref() === el) return candidate;
         continue;
       }
+      if (candidate === freshSelector && queuedAnchorMoved(candidate, el)) continue;
       if (candidate === freshSelector) return candidate;
       try {
         const matches = document.querySelectorAll(candidate);
-        if (matches.length === 1 && matches[0] === el) return candidate;
+        if (matches.length === 1 && matches[0] === el && !queuedAnchorMoved(candidate, el)) return candidate;
       } catch {
         // A stored selector the browser cannot parse simply matches nothing.
       }
     }
     return "";
+  }
+
+  // LAVISH-FORK: whether a stored selector names `el` only because the page moved under it: a card
+  // added above hands every later card's selector to its neighbour. The note's own element is then
+  // elsewhere, with the tag and text it had. When nothing has them, `el` is taken to be that element,
+  // reworded.
+  function queuedAnchorMoved(candidate, el) {
+    const saved = queuedAnchorTexts.get(candidate);
+    if (!saved?.text) return false;
+    const textOf = (node) => context(node, { withSelector: false }).text;
+    if (textOf(el) === saved.text) return false;
+    return [...document.getElementsByTagName(saved.tag)].some((other) => textOf(other) === saved.text);
+  }
+
+  // LAVISH-FORK: whether the element remembered for a selector was queued with another note than the one
+  // the chrome names there now. A neighbour's own note takes the same string, and when that note is
+  // removed the string is the older note's again. An element without text tells nothing.
+  function rememberedNoteGone(candidate) {
+    const remembered = rememberedAnchorTexts.get(candidate);
+    const announced = queuedAnchorTexts.get(candidate)?.text;
+    return Boolean(remembered && announced && remembered !== announced);
   }
 
   function selectsOnly(parts) {
@@ -2607,9 +2634,13 @@ export function createArtifactSdk(
     if (msg.type === "lavish:revealElement") revealElement(msg.selector);
     if (msg.type === "lavish:queuedAnchors") {
       queuedAnchorSelectors = new Set(Array.isArray(msg.selectors) ? msg.selectors.map(String) : []);
+      queuedAnchorTexts = new Map(
+        (Array.isArray(msg.elements) ? msg.elements : []).map((note) => [note.selector, note]),
+      );
     }
     if (msg.type === "lavish:annotateElement" && annotationMode) {
-      const queued = queuedAnchorElements.get(msg.selector)?.deref();
+      // LAVISH-FORK: not a neighbour whose own note, since removed, took the same selector.
+      const queued = rememberedNoteGone(msg.selector) ? null : queuedAnchorElements.get(msg.selector)?.deref();
       const target = queued && queued.isConnected !== false ? queued : safeQuerySelector(msg.selector);
       if (target) showAnnotationCard(target);
     }

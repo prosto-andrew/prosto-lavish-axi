@@ -133,6 +133,84 @@ test(
   },
 );
 
+// LAVISH-FORK: a card added above a note's element hands that element's selector to its neighbour.
+test(
+  "after a live reload a click opens a queued note on its own element, not on the neighbour",
+  { skip: browserSkip, timeout: 180_000 },
+  async () => {
+    const temp = await mkdtemp(path.join(tmpdir(), "lavish-note-reload-e2e-"));
+    const port = await freePort();
+    const lavishEnv = {
+      LAVISH_AXI_PORT: String(port),
+      LAVISH_AXI_STATE_DIR: path.join(temp, "state"),
+      LAVISH_AXI_NO_OPEN: "1",
+      LAVISH_AXI_TELEMETRY: "0",
+      LAVISH_AXI_HOST: "127.0.0.1",
+      LAVISH_AXI_LINK_HOST: "127.0.0.1",
+    };
+    const second = "main > section:nth-of-type(2) > h2";
+    const artifact = path.join(temp, "cards.html");
+    const write = (titles) =>
+      writeFile(
+        artifact,
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Cards</title></head><body><main>${titles
+          .map((title) => `<section><h2>${title}</h2></section>`)
+          .join("")}</main></body></html>`,
+      );
+    let browser;
+    const card = async () => JSON.parse(await browser.evaluateInArtifact(CARD));
+    const editor = () => browser.evaluate(`document.querySelector(".queued-edit-input")?.value ?? null`);
+    const titles = () =>
+      browser
+        .evaluateInArtifact(`[...document.querySelectorAll("h2")].map((heading) => heading.textContent).join()`)
+        .catch(() => "");
+    const settled = async () => {
+      const gate = await waitForValue(
+        () => browser.evaluate(`document.body.classList.contains("layout-gate-active")`),
+        (active) => active === false,
+        { timeoutMs: 20_000 },
+      );
+      assert.equal(gate, false, "the layout gate lifts");
+    };
+    const reloadWith = async (next) => {
+      await write(next);
+      assert.equal(await waitForValue(titles, (value) => value === next.join(), { timeoutMs: 20_000 }), next.join());
+      await settled();
+      await browser.wait(500);
+    };
+
+    try {
+      browser = await launchBrowser({ chromePath, profileDir: path.join(temp, "chrome") });
+      await write(["Alpha", "Beta", "Gamma"]);
+      const output = run(process.execPath, ["bin/lavish-axi.js", artifact, "--no-open"], lavishEnv);
+      const url = output.match(/url:\s*"([^"]+)"/)?.[1];
+      assert.ok(url, output);
+      await browser.open(url);
+      await settled();
+      await browser.clickInArtifact(second);
+      await waitForValue(card, (state) => state.open && state.focused);
+      await browser.typeKeys("about beta");
+      await browser.press("Enter");
+      assert.equal((await waitForValue(card, (state) => !state.open)).open, false, "the note is queued");
+
+      await reloadWith(["Alpha", "Beta, reworded", "Gamma"]);
+      await browser.clickInArtifact(second);
+      assert.equal(await waitForValue(editor, (value) => value !== null), "about beta", "its own element reopens it");
+      await browser.press("Escape");
+      assert.equal(await waitForValue(editor, (value) => value === null), null);
+
+      await reloadWith(["New", "Alpha", "Beta", "Gamma"]);
+      await browser.clickInArtifact(second);
+      assert.equal((await waitForValue(card, (state) => state.open)).open, true, "Alpha gets a card of its own");
+      assert.equal(await editor(), null, "the note on Beta stays closed");
+    } finally {
+      run(process.execPath, ["bin/lavish-axi.js", "stop", "--port", String(port)], lavishEnv, 15_000);
+      await browser?.close();
+      await rm(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    }
+  },
+);
+
 // LAVISH-FORK: the card's own keys, pressed for real. The shadow root stops each key on its way out
 // to the artifact; stopped on the way in (capture) instead, it would also keep Enter and Escape from
 // the card's field, and a mode hotkey listening in the bubble phase would never hear Ctrl+I there.

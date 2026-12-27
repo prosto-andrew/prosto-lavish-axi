@@ -2015,13 +2015,21 @@ function queuedAnchorSelectorsOf(prompt) {
 // Tells the artifact which element selectors carry a queued note. Only selectors cross into the
 // frame: the artifact is agent-authored, and the note text stays in the chrome. Each selector is
 // listed where its newest note sits, oldest first, so the artifact can prefer an element's newest note.
+// LAVISH-FORK: with the tag and text the artifact itself reported for that note's element, so that
+// after a reload it can tell the element from a neighbour that took over its selector.
 function postQueuedAnchors(force = false) {
   const anchored = queued.filter((prompt) => isElementAnchoredPrompt(prompt)).flatMap(queuedAnchorSelectorsOf);
   const selectors = [...new Set(anchored.reverse())].reverse();
-  const signature = JSON.stringify(selectors);
+  const elements = selectors.map((selector) => {
+    const note = queued.findLast(
+      (prompt) => isElementAnchoredPrompt(prompt) && queuedAnchorSelectorsOf(prompt).includes(selector),
+    );
+    return { selector, tag: String(note.tag || ""), text: String(note.text || "") };
+  });
+  const signature = JSON.stringify(elements);
   if (!force && signature === postedQueuedAnchors) return;
   postedQueuedAnchors = signature;
-  postToFrame({ type: "lavish:queuedAnchors", selectors });
+  postToFrame({ type: "lavish:queuedAnchors", selectors, elements });
 }
 
 queuedLog.addEventListener("click", (event) => {
